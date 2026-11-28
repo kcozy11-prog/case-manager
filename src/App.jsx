@@ -3,7 +3,7 @@ import { auth, provider, db, firebaseProjectId } from "./firebase";
 import { onAuthStateChanged, signOut, signInWithPopup, GoogleAuthProvider } from "firebase/auth";
 import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc, getDocFromServer, getDocsFromServer, runTransaction, arrayUnion, updateDoc, deleteField, FieldPath } from "firebase/firestore";
 import { TYPES, todayStr, dday, fmtDate, emptyCase, SAMPLE_CASES, localDateStr } from "./utils";
-import { LIST_STATUSES, filterCaseList, countCasesByListStatus, firstActiveCaseId } from "./caseList";
+import { LIST_STATUSES, CASE_SORT_OPTIONS, filterCaseList, countCasesByListStatus, firstActiveCaseId } from "./caseList";
 import { TypeBadge } from "./components/Badges";
 import LoginScreen from "./components/LoginScreen";
 import AppLogo from "./components/AppLogo";
@@ -13,7 +13,7 @@ import OverviewTab from "./components/OverviewTab";
 import TodosTab from "./components/TodosTab";
 import AiParseModal from "./components/AiParseModal";
 import ClaudeInboxModal from "./components/ClaudeInboxModal";
-import { planBatch, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
+import { planBatch, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildAllBindingsExport, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
 import { resolveClaudeGuard, claudeLedgerEntries } from "./claudeGuard";
 import CaseFormModal from "./components/CaseFormModal";
 import { fetchCalendarEvents, syncEventsWithCases, mergeCalendarEventIntoCase, fetchWorkCalendarEvents, syncWorkEventsWithCases, inferCaseType, fetchWorkTasks, matchTasksToCases, mergeTaskIntoCaseTodos } from "./calendarSync";
@@ -29,7 +29,10 @@ import RestoreModal from "./components/RestoreModal";
 import { readRestoreSource, spreadsheetIdFromInput, sheetUrlFromId, restoreParamFromSearch, recentSourceList } from "./restoreSource";
 import { readUserSnapshotAt, kstToReadTime } from "./pitrRead";
 import { buildRestorePlan, applyPlanSelection, revertRestoreForCase, RESTORE_FIELDS } from "./restorePlan";
-import { computeRetainerPayups } from "./caseLink";
+import { computeRetainerPayups, markBriefSubmitted, markTodoDone } from "./caseLink";
+import { isBriefDraftingTodo, moveTodoToBrief } from "./todoBrief";
+import { parseJsonArray, carryForwardTasks, dropResurrectedTodayTasks } from "./journalLogic";
+import { buildBridgeSnapshot, pushBridgeSnapshot, pollBridgeInbox, ackBridgeBatch, ackBridgeActions } from "./localBridge";
 import BriefsTab from "./components/BriefsTab";
 import GlobalSearch from "./components/GlobalSearch";
 import { ensureTaskCalendar, upsertTaskEvent, CalendarAuthError } from "./calendarPush";
@@ -154,6 +157,14 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("진행중"); // 진행중 | 종결 (종결 사건은 검색·종결 목록에서만)
   const [typeFilter, setTypeFilter] = useState("전체");
+  const [caseSort, setCaseSort] = useState(() => {
+    try { return localStorage.getItem("caseManager.caseSort") || "urgent"; } catch { return "urgent"; }
+  });
+  const [onlyActionable, setOnlyActionable] = useState(false);
+  const [copiedCaseNo, setCopiedCaseNo] = useState(false);
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [bridgeBatches, setBridgeBatches] = useState([]);
+  const processedWidgetActionIdsRef = useRef(new Set());
   const [activeTab, setActiveTab] = useState("overview");
   const [appMode, setAppMode] = useState("cases"); // cases | journal
   // 업무일지에 저장하지 않은 입력이 있는지 (화면을 바꾸거나 로그아웃할 때 경고)
@@ -388,9 +399,13 @@ export default function App() {
 
   // 기본은 진행 중 사건만. 종결 사건은 '종결' 목록을 고르거나 검색할 때만 보인다.
   const filtered = useMemo(
-    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter }),
-    [cases, search, statusFilter, typeFilter],
+    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter, sort: caseSort, onlyActionable, today: todayStr }),
+    [cases, search, statusFilter, typeFilter, caseSort, onlyActionable],
   );
+  const changeCaseSort = useCallback((nextSort) => {
+    setCaseSort(nextSort);
+    try { localStorage.setItem("caseManager.caseSort", nextSort); } catch { /* ignore */ }
+  }, []);
   const statusCounts = useMemo(() => countCasesByListStatus(cases), [cases]);
   const searching = search.trim().length > 0;
 
@@ -663,7 +678,7 @@ export default function App() {
 
   // ── Claude 반영 검토함 ──────────────────────────────────────────────────
   useEffect(() => {
-    if (!user || !showClaudeInbox) { setClaudeLedger(null); return undefined; }
+    if (!user || (!showClaudeInbox && bridgeBatches.length === 0)) { setClaudeLedger(null); return undefined; }
     const ref = doc(db, "users", user.uid, "meta", "claudeInbox");
     return onSnapshot(ref, { includeMetadataChanges: true }, (snap) => {
       const fromServer = !snap.metadata.fromCache;
@@ -671,7 +686,7 @@ export default function App() {
     }, (error) => {
       console.error("Claude 반영 기록 동기화 오류:", error);
     });
-  }, [user, showClaudeInbox]);
+  }, [user, showClaudeInbox, bridgeBatches.length]);
 
   // 고른 항목을 사건별로 저장한다. 저장은 사건 문서와 반영 기록을 한 트랜잭션에서 쓰고(commitClaudeDiff),
   // 그 순간의 서버 최신본에 맞춰 이미 있거나 다른 기기에서 처리된 항목은 건너뛴다.
@@ -762,6 +777,63 @@ export default function App() {
       setBindingNotice({ caseId: c.id, code, copied: false });
     }
   }, []);
+
+  const downloadAllBindings = useCallback(() => {
+    const json = buildAllBindingsExport(cases, new Date().toISOString());
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `case-manager-bindings-${todayStr}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [cases]);
+
+  const copyCaseNumber = useCallback(async (caseNumber) => {
+    const clean = String(caseNumber || "").trim();
+    if (!clean || clean === "—") return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedCaseNo(true);
+      setTimeout(() => setCopiedCaseNo(false), 1500);
+    } catch { /* ignore */ }
+  }, []);
+
+  const quickSubmitBrief = useCallback((caseId, briefId, dateStr = todayStr) => {
+    const target = casesRef.current.find((x) => x.id === caseId);
+    if (!target) return;
+    saveCase(markBriefSubmitted(target, briefId, dateStr), { base: target, select: false });
+  }, [saveCase]);
+
+  const handleAckBridgeBatch = useCallback(async (fileName) => {
+    if (!fileName) return;
+    await ackBridgeBatch(fileName);
+    setBridgeBatches((prev) => prev.filter((b) => b.fileName !== fileName));
+  }, []);
+
+  // 전역 키보드 단축키 (입력 칸 밖에서 Ctrl+K 검색, Alt+J 업무일지 전환, Alt+I Claude 반영)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = (e.target?.tagName || "").toUpperCase();
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowSearch(true);
+        return;
+      }
+      if (inInput) return;
+      if (e.altKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        if (appMode === "journal" && !confirmLeaveJournal()) return;
+        setAppMode((m) => (m === "cases" ? "journal" : "cases"));
+      } else if (e.altKey && e.key.toLowerCase() === "i" && casesSynced) {
+        e.preventDefault();
+        setShowClaudeInbox(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [appMode, confirmLeaveJournal, casesSynced]);
 
 
   // ── 구글 캘린더 동기화 ──────────────────────────────────────────────────
@@ -1079,6 +1151,106 @@ export default function App() {
   const journalTasks = useMemo(() => journalPendingTasks(journalEntries, journalTodayKey()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [journalEntries, dayChanged]);
+
+  // ── PC 로컬 브리지(바탕화면 포스트잇 · CLI) 실시간 동기화 ──────────────────
+  // 127.0.0.1:18765 로컬 브리지가 켜져 있을 때만 조용히 연결되며, 없는 환경에서는 아무 오류 없이 건너뛴다.
+  const applyWidgetActions = useCallback(async (actions) => {
+    if (!user || !casesSynced || !Array.isArray(actions) || actions.length === 0) return;
+    const ackIds = [];
+    for (const act of actions) {
+      if (!act || !act.id || processedWidgetActionIdsRef.current.has(act.id)) continue;
+      processedWidgetActionIdsRef.current.add(act.id);
+      try {
+        if (act.actionType === "toggleCaseTodo") {
+          const target = casesRef.current.find((c) => c.id === act.caseId);
+          const todo = target?.todos?.find((t) => String(t.id) === String(act.todoId));
+          if (target && todo && !todo.done) {
+            const next = isBriefDraftingTodo(todo.text)
+              ? moveTodoToBrief(target, todo.id, todayStr).caseObj
+              : markTodoDone(target, todo.id, todayStr);
+            saveCase(next, { base: target, select: false });
+          }
+        } else if (act.actionType === "toggleStandaloneTodo") {
+          const nextTodos = standaloneTodosRef.current.map((t) =>
+            String(t.id) === String(act.todoId) ? { ...t, done: true, completedDate: todayStr } : t,
+          );
+          saveStandaloneTodos({ todos: nextTodos }, { todos: standaloneTodosRef.current });
+        } else if (act.actionType === "toggleJournalTodo") {
+          const dateKey = journalTodayKey();
+          const ref = doc(db, "users", user.uid, "journal", dateKey);
+          const listField = act.journalList === "tomorrow" ? "tomorrowTasks" : "todayTasks";
+          const entriesSnap = journalEntriesRef.current || {};
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(ref);
+            const existing = snap.exists() ? snap.data() : {};
+            const rawArr = snap.exists() && existing[listField]
+              ? parseJsonArray(existing[listField])
+              : listField === "todayTasks"
+                ? dropResurrectedTodayTasks(entriesSnap, dateKey, carryForwardTasks(entriesSnap, dateKey)).items
+                : [];
+            const updated = rawArr.map((it) =>
+              it && String(it.id) === String(act.rawId) ? { ...it, done: true } : it,
+            );
+            tx.set(ref, { ...existing, [listField]: JSON.stringify(updated), _savedAt: new Date().toISOString() }, { merge: true });
+          });
+        } else if (act.actionType === "addStandaloneTodo" && String(act.text || "").trim()) {
+          const newTodo = {
+            id: Date.now() + Math.floor(Math.random() * 1000),
+            text: String(act.text).trim(),
+            details: "",
+            priority: act.priority === "높음" ? "높음" : "보통",
+            dueDate: act.dueDate || todayStr,
+            done: false,
+          };
+          saveStandaloneTodos({ todos: [...standaloneTodosRef.current, newTodo] }, { todos: standaloneTodosRef.current });
+        } else if (act.actionType === "submitBrief") {
+          quickSubmitBrief(act.caseId, act.briefId, act.date || todayStr);
+        }
+        ackIds.push(act.id);
+      } catch (e) {
+        console.warn("[로컬 브리지] 위젯 작업 반영 오류:", e);
+      }
+    }
+    if (ackIds.length > 0) ackBridgeActions(ackIds);
+  }, [user, casesSynced, saveCase, saveStandaloneTodos, quickSubmitBrief]);
+
+  useEffect(() => {
+    if (!user || !casesSynced) return undefined;
+    const timer = setTimeout(() => {
+      const snap = buildBridgeSnapshot({ cases, standaloneTodos, journalTasks, today: todayStr });
+      pushBridgeSnapshot(snap).then((res) => {
+        if (res?.ok) setBridgeConnected(true);
+      });
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [user, casesSynced, cases, standaloneTodos, journalTasks]);
+
+  useEffect(() => {
+    if (!user || !casesSynced) return undefined;
+    let alive = true;
+    const poll = async () => {
+      const data = await pollBridgeInbox();
+      if (!alive) return;
+      if (!data) {
+        setBridgeConnected(false);
+        return;
+      }
+      setBridgeConnected(true);
+      setBridgeBatches(Array.isArray(data.outboxBatches) ? data.outboxBatches : []);
+      if (Array.isArray(data.widgetActions) && data.widgetActions.length > 0) {
+        applyWidgetActions(data.widgetActions);
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 4000);
+    const onFocus = () => poll();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [user, casesSynced, applyWidgetActions]);
 
   // 내보내기 기록 구독 → 마지막 백업 N일 전
   useEffect(() => {
@@ -1507,9 +1679,19 @@ export default function App() {
               <span>✨</span> <span className="hidden sm:inline">AI 파싱</span>
             </button>
             <button onClick={() => setShowClaudeInbox(true)} disabled={!casesSynced}
-              title={casesSynced ? "Claude가 만든 반영 블록(cm-update-v1)을 확인해 사건에 반영" : "서버 데이터 확인 중…"}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50">
-              <span>📨</span> <span className="hidden sm:inline">Claude 반영</span>
+              title={casesSynced ? "Claude·에이전트가 만든 반영 블록(cm-update-v1)을 확인해 사건에 반영 (단축키: Alt+I)" : "서버 데이터 확인 중…"}
+              className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50 border ${
+                bridgeBatches.length > 0
+                  ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 font-semibold"
+                  : "text-slate-300 hover:text-white border-slate-600 hover:border-slate-400"
+              }`}>
+              <span>📨</span>
+              <span className="hidden sm:inline">Claude 반영</span>
+              {bridgeBatches.length > 0 && (
+                <span className="inline-flex items-center justify-center px-1.5 py-0.2 rounded-full bg-white text-emerald-700 text-[10px] font-bold">
+                  {bridgeBatches.length}
+                </span>
+              )}
             </button>
             <button onClick={() => { setEditCase(null); setShowForm(true); }}
               className="flex items-center gap-1.5 text-xs bg-indigo-500 hover:bg-indigo-400 text-white px-3 py-1.5 rounded-lg transition-colors font-semibold">
@@ -1539,6 +1721,9 @@ export default function App() {
                       className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
                       title="예전 내보내기 파일과 비교해 없어진 기록·되돌아간 상태를 되살립니다"><span>🛟</span> 데이터 복원</button>
                     <div className="px-3 py-1 mt-1 border-t border-slate-100 text-[10px] text-slate-400 uppercase tracking-wider">일괄 작업</div>
+                    <button onClick={() => { setShowAdv(false); downloadAllBindings(); }}
+                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
+                      title="모든 사건의 ID·사건번호 목록(cm-bindings-v1)을 JSON 파일로 내려받습니다"><span>🔗</span> 전체 사건 연결목록 내려받기</button>
                     <button onClick={() => { setShowAdv(false); bulkMarkRetainersPaid(); }}
                       className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"><span>💰</span> 착수금 일괄 완납처리</button>
                   </div>
@@ -1602,6 +1787,8 @@ export default function App() {
 
         {/* 통계 바 */}
         <StatsBar cases={cases} standaloneTodos={standaloneTodos} journalTasks={journalTasks}
+          todayDateStr={todayStr}
+          onQuickSubmitBrief={quickSubmitBrief}
           onOpenJournal={() => setAppMode("journal")}
           onOpenStandaloneTodos={() => setShowStandaloneTodos(true)} onSelectCase={(caseId, tab) => {
           setSelectedId(caseId);
@@ -1646,6 +1833,25 @@ export default function App() {
                     }`}>{t}</button>
                 ))}
               </div>
+              <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 flex-wrap">
+                <div className="flex gap-1">
+                  {CASE_SORT_OPTIONS.map(([key, label]) => (
+                    <button key={key} onClick={() => changeCaseSort(key)}
+                      className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
+                        caseSort === key
+                          ? "bg-slate-700 text-white border-slate-700"
+                          : "text-slate-400 border-slate-200 hover:border-slate-400"
+                      }`}>{label}</button>
+                  ))}
+                </div>
+                <button onClick={() => setOnlyActionable((v) => !v)}
+                  title="미완료 할 일·불변기간·제출대기 서면이 있는 사건만 표시"
+                  className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
+                    onlyActionable
+                      ? "bg-amber-500 text-white border-amber-500 font-medium"
+                      : "text-slate-400 border-slate-200 hover:border-amber-300"
+                  }`}>할 일·기한만</button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto">
               {filtered.length === 0 ? (
@@ -1683,7 +1889,15 @@ export default function App() {
                     </div>
                     <h2 className="text-lg font-bold text-slate-900 leading-snug">{selected.title}</h2>
                     {selected.caseNumber && selected.caseNumber !== "—" && (
-                      <div className="text-xs text-slate-400 mt-0.5">{selected.court} · {selected.caseNumber}</div>
+                      <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5 flex-wrap">
+                        <span>{selected.court} · {selected.caseNumber}</span>
+                        <button
+                          onClick={() => copyCaseNumber(selected.caseNumber)}
+                          title="사건번호만 클립보드에 복사"
+                          className="text-[11px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 transition-colors">
+                          {copiedCaseNo ? "✓ 복사됨" : "번호 복사"}
+                        </button>
+                      </div>
                     )}
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
@@ -1771,6 +1985,8 @@ export default function App() {
           journalEntries={journalEntries}
           ready={casesSynced && !!claudeLedger?.serverSeen}
           notReadyText={!casesSynced ? "서버 데이터를 확인하는 중이라 아직 반영할 수 없습니다." : "반영 기록을 서버에서 받는 중이라 아직 반영할 수 없습니다."}
+          queuedBatches={bridgeBatches}
+          onAckQueuedFile={handleAckBridgeBatch}
           onApply={applyClaudeBatch}
           onClose={() => setShowClaudeInbox(false)}
         />

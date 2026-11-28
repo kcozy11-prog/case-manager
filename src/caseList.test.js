@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterCaseList, countCasesByListStatus, firstActiveCaseId, matchesCaseSearch } from './caseList.js';
+import { filterCaseList, countCasesByListStatus, firstActiveCaseId, matchesCaseSearch, getCaseNextDeadline } from './caseList.js';
 
 const CASES = [
   { id: 'c1', title: '김민준 대여금', client: '김민준', opponent: '박철수', caseNumber: '2026가단100906', status: '종결', type: '민사' },
@@ -48,4 +48,17 @@ test('상태별 건수와 첫 진행 중 사건', () => {
   assert.equal(firstActiveCaseId(CASES), 'c2');
   assert.equal(firstActiveCaseId([CASES[0]]), 'c1', '진행 중 사건이 없으면 첫 사건');
   assert.equal(firstActiveCaseId([]), null);
+});
+
+test('불변기간 추출, 임박순·가나다순 정렬, 할 일·기한 필터', () => {
+  const rich = [
+    { id: 'a', title: '하늘 대여금', status: '진행중', type: '민사', memos: [], hearings: [], todos: [] },
+    { id: 'b', title: '가나다 손해배상', status: '진행중', type: '민사', memos: [{ category: '불변기간', title: '항소기한', date: '2026-11-29', checked: false }], hearings: [], todos: [] },
+    { id: 'c', title: '나비 물품대금', status: '진행중', type: '민사', memos: [], hearings: [{ date: '2026-12-05', type: '변론기일' }], todos: [{ id: 1, text: '서면 작성', dueDate: '2026-12-01', done: false }] },
+  ];
+  assert.equal(getCaseNextDeadline(rich[1])?.title, '항소기한');
+  assert.equal(getCaseNextDeadline(rich[0]), null);
+  assert.deepEqual(ids(filterCaseList(rich, { sort: 'urgent', today: '2026-11-28' })), ['b', 'c', 'a']);
+  assert.deepEqual(ids(filterCaseList(rich, { sort: 'name' })), ['b', 'c', 'a']);
+  assert.deepEqual(ids(filterCaseList(rich, { onlyActionable: true })), ['b', 'c']);
 });

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { todayStr } from "../utils";
 import { parseBatch, validateBatch, defaultSelectedIds, isSelectableStatus, describeItem, opLabel } from "../claudeInbox";
 
@@ -45,14 +45,21 @@ function resultMessage(r) {
   return { tone: r.failedItems || journalFailed ? "err" : r.pendingItems || r.journalPending || r.skipped ? "warn" : "ok", text: parts.join(". ") + "." };
 }
 
-// ── Claude 반영 검토함 ────────────────────────────────────────────────────────
-// Claude가 만든 반영 블록(cm-update-v1)을 붙여넣거나 파일로 골라, 사건별로 확인하고 고른 항목만 반영한다.
-//  - ready=false(서버 판본·반영 기록을 아직 못 받음)이면 미리보기만 하고 반영은 막는다.
-//  - onApply(batch, itemIds, seen) → { cases, items, pendingItems, failedCases, failedItems, skipped }
-//    seen: 화면에서 본 판정 { 항목 id: status } — 그 사이 정상 → 경고로 바뀐 항목은 반영하지 않는다
-export default function ClaudeInboxModal({ cases, ledger, journalEntries = null, ready, notReadyText = "", onApply, onClose }) {
+export default function ClaudeInboxModal({
+  cases,
+  ledger,
+  journalEntries = null,
+  ready,
+  notReadyText = "",
+  queuedBatches = [],
+  onAckQueuedFile = null,
+  onApply,
+  onClose,
+}) {
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState("");
+  const [activeQueuedFile, setActiveQueuedFile] = useState("");
+  const [localFileQueue, setLocalFileQueue] = useState([]);
   const [batch, setBatch] = useState(null);
   const [parseError, setParseError] = useState("");
   const [selected, setSelected] = useState(() => new Set());
@@ -66,16 +73,16 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
     () => (batch ? validateBatch(batch, cases, ledger, { today: todayStr, journalEntries }) : null),
     [batch, cases, ledger, journalEntries],
   );
-  // 반영 뒤 「이미 반영됨」으로 바뀐 항목 등은 골라 둔 것에서 자동으로 빠진다
   const chosen = useMemo(
     () => (report ? report.items.filter((r) => selected.has(r.id) && isSelectableStatus(r.status)) : []),
     [report, selected],
   );
   const chosenWarn = chosen.filter((r) => r.status === "warn").length;
 
-  const load = (raw, name = "") => {
+  const load = (raw, name = "", queuedFile = "") => {
     setText(raw);
     setFileName(name);
+    setActiveQueuedFile(queuedFile);
     setResult(null);
     setApplyError("");
     if (!String(raw).trim()) { setBatch(null); setParseError(""); setSelected(new Set()); return; }
@@ -91,18 +98,64 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
     }
   };
 
-  const readFile = async (file) => {
-    if (!file || applying) return;
-    if (file.size > MAX_FILE_BYTES) {
-      setBatch(null);
-      setFileName(file.name);
-      setParseError(`파일이 너무 큽니다(${Math.round(file.size / 1024)}KB). 반영 파일은 1MB 이하여야 합니다.`);
+  // 로컬 브리지 대기 묶음이 있으면 열자마자 자동으로 첫 묶음을 불러옴
+  useEffect(() => {
+    if (!batch && !text.trim() && queuedBatches.length > 0) {
+      const first = queuedBatches[0];
+      if (first?.raw) load(first.raw, first.fileName || "대기 묶음", first.fileName || "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedBatches]);
+
+  const readFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length || applying) return;
+    const loaded = [];
+    for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) {
+        setBatch(null);
+        setFileName(file.name);
+        setParseError(`파일이 너무 큽니다(${Math.round(file.size / 1024)}KB). 반영 파일은 1MB 이하여야 합니다.`);
+        return;
+      }
+      try {
+        loaded.push({ fileName: file.name, raw: await file.text() });
+      } catch (e) {
+        setParseError(`파일을 읽지 못했습니다: ${e.message || e}`);
+        return;
+      }
+    }
+    if (loaded.length > 0) {
+      load(loaded[0].raw, loaded[0].fileName, "");
+      setLocalFileQueue(loaded.slice(1));
+    }
+  };
+
+  const pasteFromClipboard = async () => {
+    if (applying) return;
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip || !clip.trim()) {
+        setParseError("클립보드가 비어 있습니다.");
+        return;
+      }
+      load(clip, "클립보드", "");
+    } catch (e) {
+      setParseError(`클립보드를 읽지 못했습니다(브라우저 권한 확인 필요): ${e.message || e}`);
+    }
+  };
+
+  const loadNextQueued = () => {
+    if (applying) return;
+    if (localFileQueue.length > 0) {
+      const [next, ...rest] = localFileQueue;
+      setLocalFileQueue(rest);
+      load(next.raw, next.fileName, "");
       return;
     }
-    try {
-      load(await file.text(), file.name);
-    } catch (e) {
-      setParseError(`파일을 읽지 못했습니다: ${e.message || e}`);
+    const remaining = queuedBatches.filter((q) => q.fileName !== activeQueuedFile);
+    if (remaining.length > 0) {
+      load(remaining[0].raw, remaining[0].fileName, remaining[0].fileName);
     }
   };
 
@@ -113,7 +166,7 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
   });
   const selectOk = () => setSelected(new Set(defaultSelectedIds(report)));
   const clearSel = () => setSelected(new Set());
-  const reset = () => { if (applying) return; load(""); if (fileRef.current) fileRef.current.value = ""; };
+  const reset = () => { if (applying) return; load("", "", ""); setLocalFileQueue([]); if (fileRef.current) fileRef.current.value = ""; };
 
   const apply = async () => {
     if (!batch || !chosen.length || !ready || applying) return;
@@ -125,6 +178,9 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
       const r = await onApply(batch, chosen.map((x) => x.id), Object.fromEntries(chosen.map((x) => [x.id, x.status])));
       setResult(r);
       setSelected(new Set());
+      if (activeQueuedFile && onAckQueuedFile && !r.failedItems && !r.journalFailed) {
+        await onAckQueuedFile(activeQueuedFile);
+      }
     } catch (e) {
       setApplyError(e.message || String(e));
     } finally {
@@ -133,6 +189,7 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
   };
 
   const msg = resultMessage(result);
+  const pendingNextCount = localFileQueue.length + queuedBatches.filter((q) => q.fileName !== activeQueuedFile).length;
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={onClose}>
@@ -140,32 +197,44 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
         onClick={(e) => e.stopPropagation()}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
-        onDrop={(e) => { e.preventDefault(); setDragOver(false); readFile(e.dataTransfer?.files?.[0]); }}>
+        onDrop={(e) => { e.preventDefault(); setDragOver(false); readFiles(e.dataTransfer?.files); }}>
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between" style={{ background: "#1E293B" }}>
           <div>
             <div className="text-white font-semibold">Claude 반영</div>
-            <div className="text-slate-400 text-xs">Claude가 만든 반영 블록(cm-update-v1)을 확인하고, 고른 항목만 사건에 반영합니다(위임 업무는 오늘 업무일지에).</div>
+            <div className="text-slate-400 text-xs">Claude·에이전트가 만든 반영 블록(cm-update-v1)을 확인하고, 고른 항목만 사건에 반영합니다.</div>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none">✕</button>
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
-          {/* 입력: 붙여넣기 · 파일 선택 · 끌어다 놓기 */}
+          {queuedBatches.length > 0 && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-indigo-800">
+              <span>PC 로컬 대기함에 반영 블록 <strong>{queuedBatches.length}건</strong>이 도착해 있습니다(복사·붙여넣기 없이 바로 반영 가능).</span>
+              {pendingNextCount > 0 && (
+                <button onClick={loadNextQueued} className="px-2 py-0.5 rounded bg-indigo-600 text-white hover:bg-indigo-500 text-[11px]">
+                  다음 대기 묶음 ({pendingNextCount})
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 입력: 붙여넣기 · 클립보드 · 다중 파일 선택 · 끌어다 놓기 */}
           {!batch && (
             <div className={`space-y-2 rounded-xl ${dragOver ? "ring-2 ring-indigo-400 ring-offset-2" : ""}`}>
               <textarea
                 className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-xs font-mono resize-none focus:outline-none focus:ring-2 focus:ring-indigo-300"
                 rows={7}
-                placeholder={"Claude가 준 반영 블록(JSON)을 그대로 붙여넣으세요.\n\n또는 아래 「파일 선택」으로 .cm.json 파일을 고르거나, 파일을 이 창에 끌어다 놓으세요."}
+                placeholder={"반영 블록(JSON)을 그대로 붙여넣거나, 아래 버튼으로 클립보드·.cm.json 파일(여러 개 가능)을 불러오세요."}
                 value={text}
                 onChange={(e) => load(e.target.value)}
                 aria-label="반영 블록 붙여넣기"
               />
               <div className="flex items-center gap-2 flex-wrap">
-                <input ref={fileRef} type="file" accept=".json,application/json" className="hidden"
-                  onChange={(e) => readFile(e.target.files?.[0])} aria-label="반영 파일 선택" />
-                <button className="btn-ghost text-xs" onClick={() => fileRef.current?.click()}>📂 파일 선택</button>
-                <span className="text-[11px] text-slate-400">{fileName ? `읽은 파일: ${fileName}` : "파일을 이 창에 끌어다 놓아도 됩니다."}</span>
+                <button className="btn-ghost text-xs" onClick={pasteFromClipboard}>📋 클립보드 바로 읽기</button>
+                <input ref={fileRef} type="file" accept=".json,application/json" multiple className="hidden"
+                  onChange={(e) => readFiles(e.target.files)} aria-label="반영 파일 선택" />
+                <button className="btn-ghost text-xs" onClick={() => fileRef.current?.click()}>📂 파일 선택 (다중 가능)</button>
+                <span className="text-[11px] text-slate-400">{fileName ? `읽은 파일: ${fileName}` : "파일 여러 개를 이 창에 끌어다 놓아도 됩니다."}</span>
               </div>
             </div>
           )}
@@ -187,7 +256,14 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
                     {batch.createdAt && <span className="text-slate-400"> · 작성 {batch.createdAt.replace("T", " ").slice(0, 16)}</span>}
                     {fileName && <span className="text-slate-400"> · {fileName}</span>}
                   </div>
-                  <button onClick={reset} className="text-[11px] text-slate-500 hover:text-indigo-600 border border-slate-200 rounded px-2 py-0.5 bg-white">다른 묶음 읽기</button>
+                  <div className="flex items-center gap-1.5">
+                    {pendingNextCount > 0 && (
+                      <button onClick={loadNextQueued} className="text-[11px] text-indigo-600 hover:text-indigo-800 border border-indigo-200 rounded px-2 py-0.5 bg-white">
+                        다음 묶음 ({pendingNextCount})
+                      </button>
+                    )}
+                    <button onClick={reset} className="text-[11px] text-slate-500 hover:text-indigo-600 border border-slate-200 rounded px-2 py-0.5 bg-white">다른 묶음 읽기</button>
+                  </div>
                 </div>
                 {batch.source?.folder && (
                   <div className="text-[11px] text-slate-400 break-all">출처: {batch.source.folder}{batch.source.pc ? ` (${batch.source.pc})` : ""}</div>
@@ -250,7 +326,6 @@ export default function ClaudeInboxModal({ cases, ledger, journalEntries = null,
           )}
         </div>
 
-        {/* 반영 결과 (스크롤과 무관하게 늘 보이는 자리) */}
         {(applyError || msg) && (
           <div className="px-5 pt-3">
             {applyError && <div className="text-xs text-red-600 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">✗ {applyError}</div>}

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { todayStr, fmtDate } from "../utils";
 import { markBriefSubmitted, markBriefPending } from "../caseLink";
+import { yesterdayStr } from "../briefing";
 
 // 입력 중에는 로컬 상태만 쓰고, 포커스를 벗어날 때 한 번만 상위로 저장한다.
 // 키 입력마다 Firestore 에 쓰고 그 반향으로 값이 되돌아와 한글 조합(IME)이
@@ -41,7 +42,8 @@ export default function BriefsTab({ c, onUpdate }) {
     setDetails("");
   };
 
-  const markSubmitted = (id) => onUpdate(markBriefSubmitted(c, id, todayStr));
+  const markSubmitted = (id, dateStr = todayStr) => onUpdate(markBriefSubmitted(c, id, dateStr));
+  const yest = yesterdayStr(todayStr);
   const markPending = (id) => onUpdate(markBriefPending(c, id));
   const updateBrief = (id, patch) => onUpdate({
     ...c,
@@ -85,7 +87,10 @@ export default function BriefsTab({ c, onUpdate }) {
                       {b.fromTodoId && <span className="px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px]" title="할 일 완료 시 자동으로 옮겨진 서면">할 일에서 이동</span>}
                     </div>
                   </div>
-                  <button onClick={() => markSubmitted(b.id)} className="text-xs text-amber-600 hover:text-amber-800 font-medium flex-shrink-0">제출함</button>
+                  <button onClick={() => markSubmitted(b.id, todayStr)} className="text-xs text-amber-600 hover:text-amber-800 font-medium flex-shrink-0">오늘 제출</button>
+                  {yest && (
+                    <button onClick={() => markSubmitted(b.id, yest)} className="text-xs text-slate-500 hover:text-slate-700 flex-shrink-0" title={`어제(${yest}) 제출 완료로 기록`}>어제 제출</button>
+                  )}
                   <button onClick={() => del(b.id)} className="text-slate-300 hover:text-red-400 flex-shrink-0 text-xs px-1">✕</button>
                 </div>
                 <BufferedTextarea className="input-sm w-full min-h-[52px] mt-2 text-xs bg-white/80" placeholder="상세 내용 메모"

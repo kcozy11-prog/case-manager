@@ -17,6 +17,7 @@ import { parseJsonArray, carryForwardTasks, dropResurrectedTodayTasks, carryForw
 
 export const CM_UPDATE_FORMAT = "cm-update-v1";
 export const CM_BINDING_FORMAT = "cm-binding-v1";
+export const CM_BINDINGS_LIST_FORMAT = "cm-bindings-v1";
 export const MAX_TEXT_LENGTH = 2000;
 export const MAX_ITEMS = 200;
 // 반영 기록 문서(meta/claudeInbox)에 남겨 둘 묶음 수. 넘으면 오래된 묶음부터 지운다(사건 안 표시로 중복은 계속 막힘).
@@ -892,4 +893,25 @@ export function buildBindingCode(caseObj) {
     caseNumber: caseNumber === "—" ? "" : caseNumber,
     title: String(caseObj?.title ?? ""),
   });
+}
+
+// 전체 사건 연결목록 일괄 내보내기 (cm-bindings-v1)
+export function buildAllBindingsExport(cases = [], exportedAt = new Date().toISOString()) {
+  const clean = (v) => {
+    const s = String(v ?? "").trim();
+    return s === "—" ? "" : s;
+  };
+  return JSON.stringify({
+    format: CM_BINDINGS_LIST_FORMAT,
+    exportedAt,
+    cases: asArray(cases).filter(Boolean).map((c) => ({
+      cmCaseId: String(c.id ?? ""),
+      caseNumber: clean(c.caseNumber),
+      title: clean(c.title),
+      client: clean(c.client),
+      opponent: clean(c.opponent),
+      court: clean(c.court),
+      status: clean(c.status),
+    })),
+  }, null, 2);
 }
