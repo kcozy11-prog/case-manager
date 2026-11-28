@@ -31,8 +31,8 @@ import { readUserSnapshotAt, kstToReadTime } from "./pitrRead";
 import { buildRestorePlan, applyPlanSelection, revertRestoreForCase, RESTORE_FIELDS } from "./restorePlan";
 import { computeRetainerPayups, markBriefSubmitted, markTodoDone } from "./caseLink";
 import { isBriefDraftingTodo, moveTodoToBrief } from "./todoBrief";
-import { parseJsonArray, carryForwardTasks, dropResurrectedTodayTasks } from "./journalLogic";
-import { buildBridgeSnapshot, pushBridgeSnapshot, pollBridgeInbox, ackBridgeBatch, ackBridgeActions } from "./localBridge";
+import { parseJsonArray, carryForwardTasks, dropResurrectedTodayTasks, normalizeTaskItem, createTaskCompletion } from "./journalLogic";
+import { buildBridgeSnapshot, matchCaseForQuickTodo, pushBridgeSnapshot, pollBridgeInbox, ackBridgeBatch, ackBridgeActions } from "./localBridge";
 import BriefsTab from "./components/BriefsTab";
 import GlobalSearch from "./components/GlobalSearch";
 import { ensureTaskCalendar, upsertTaskEvent, CalendarAuthError } from "./calendarPush";
@@ -1156,7 +1156,32 @@ export default function App() {
   // 127.0.0.1:18765 로컬 브리지가 켜져 있을 때만 조용히 연결되며, 없는 환경에서는 아무 오류 없이 건너뛴다.
   const applyWidgetActions = useCallback(async (actions) => {
     if (!user || !casesSynced || !Array.isArray(actions) || actions.length === 0) return;
+    const nowToday = localDateStr(new Date());
+    const dateKey = journalTodayKey();
     const ackIds = [];
+
+    const mutateJournalList = async (listField, updater) => {
+      const ref = doc(db, "users", user.uid, "journal", dateKey);
+      const entriesSnap = journalEntriesRef.current || {};
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists() ? snap.data() : {};
+        const rawArr = snap.exists() && existing[listField]
+          ? parseJsonArray(existing[listField])
+          : listField === "todayTasks"
+            ? dropResurrectedTodayTasks(entriesSnap, dateKey, carryForwardTasks(entriesSnap, dateKey)).items
+            : [];
+        const { nextArr, completedItem } = updater(rawArr);
+        const patch = { ...existing, [listField]: JSON.stringify(nextArr), _savedAt: new Date().toISOString() };
+        if (completedItem && listField === "todayTasks") {
+          const prevDone = parseJsonArray(existing.todayTaskCompletions);
+          const rec = createTaskCompletion(completedItem);
+          if (rec) patch.todayTaskCompletions = JSON.stringify([...prevDone, rec]);
+        }
+        tx.set(ref, patch, { merge: true });
+      });
+    };
+
     for (const act of actions) {
       if (!act || !act.id || processedWidgetActionIdsRef.current.has(act.id)) continue;
       processedWidgetActionIdsRef.current.add(act.id);
@@ -1166,45 +1191,102 @@ export default function App() {
           const todo = target?.todos?.find((t) => String(t.id) === String(act.todoId));
           if (target && todo && !todo.done) {
             const next = isBriefDraftingTodo(todo.text)
-              ? moveTodoToBrief(target, todo.id, todayStr).caseObj
-              : markTodoDone(target, todo.id, todayStr);
+              ? moveTodoToBrief(target, todo.id, nowToday).caseObj
+              : markTodoDone(target, todo.id, nowToday);
             saveCase(next, { base: target, select: false });
           }
         } else if (act.actionType === "toggleStandaloneTodo") {
           const nextTodos = standaloneTodosRef.current.map((t) =>
-            String(t.id) === String(act.todoId) ? { ...t, done: true, completedDate: todayStr } : t,
+            String(t.id) === String(act.todoId) ? { ...t, done: true, completedDate: nowToday } : t,
           );
           saveStandaloneTodos({ todos: nextTodos }, { todos: standaloneTodosRef.current });
         } else if (act.actionType === "toggleJournalTodo") {
-          const dateKey = journalTodayKey();
-          const ref = doc(db, "users", user.uid, "journal", dateKey);
           const listField = act.journalList === "tomorrow" ? "tomorrowTasks" : "todayTasks";
-          const entriesSnap = journalEntriesRef.current || {};
-          await runTransaction(db, async (tx) => {
-            const snap = await tx.get(ref);
-            const existing = snap.exists() ? snap.data() : {};
-            const rawArr = snap.exists() && existing[listField]
-              ? parseJsonArray(existing[listField])
-              : listField === "todayTasks"
-                ? dropResurrectedTodayTasks(entriesSnap, dateKey, carryForwardTasks(entriesSnap, dateKey)).items
-                : [];
-            const updated = rawArr.map((it) =>
-              it && String(it.id) === String(act.rawId) ? { ...it, done: true } : it,
-            );
-            tx.set(ref, { ...existing, [listField]: JSON.stringify(updated), _savedAt: new Date().toISOString() }, { merge: true });
+          await mutateJournalList(listField, (arr) => {
+            let completedItem = null;
+            const nextArr = arr.map((it) => {
+              if (it && String(it.id) === String(act.rawId)) {
+                completedItem = it;
+                return { ...it, done: true };
+              }
+              return it;
+            });
+            return { nextArr, completedItem };
           });
-        } else if (act.actionType === "addStandaloneTodo" && String(act.text || "").trim()) {
-          const newTodo = {
-            id: Date.now() + Math.floor(Math.random() * 1000),
-            text: String(act.text).trim(),
-            details: "",
-            priority: act.priority === "높음" ? "높음" : "보통",
-            dueDate: act.dueDate || todayStr,
-            done: false,
-          };
-          saveStandaloneTodos({ todos: [...standaloneTodosRef.current, newTodo] }, { todos: standaloneTodosRef.current });
+        } else if ((act.actionType === "addSmartTodo" || act.actionType === "addStandaloneTodo") && String(act.text || "").trim()) {
+          const cleanText = String(act.text).trim();
+          const due = act.dueDate || nowToday;
+          const matched = act.caseId
+            ? casesRef.current.find((c) => c.id === act.caseId)
+            : (act.actionType === "addSmartTodo" ? matchCaseForQuickTodo(cleanText, casesRef.current) : null);
+          if (matched) {
+            const newTodo = {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              text: cleanText,
+              details: "",
+              priority: act.priority === "높음" ? "높음" : "보통",
+              dueDate: due,
+              done: false,
+            };
+            saveCase({ ...matched, todos: [...(matched.todos || []), newTodo] }, { base: matched, select: false });
+          } else {
+            // 사건 매칭이 안 되면 숨겨진 일반 할 일 대신 업무일지 '오늘 할 일'로 직행
+            await mutateJournalList("todayTasks", (arr) => {
+              const item = normalizeTaskItem({ text: cleanText, dueDate: due, done: false, createdAt: new Date().toISOString() }, "today");
+              return { nextArr: item ? [...arr, item] : arr, completedItem: null };
+            });
+          }
+        } else if (act.actionType === "editTodo" && String(act.text || "").trim()) {
+          const cleanText = String(act.text).trim();
+          const nextDue = act.dueDate !== undefined ? String(act.dueDate || "").trim() : undefined;
+          if (act.source === "case") {
+            const target = casesRef.current.find((c) => c.id === act.caseId);
+            if (target) {
+              const nextTodos = (target.todos || []).map((t) =>
+                String(t.id) === String(act.todoId) ? { ...t, text: cleanText, ...(nextDue !== undefined ? { dueDate: nextDue } : {}) } : t,
+              );
+              saveCase({ ...target, todos: nextTodos }, { base: target, select: false });
+            }
+          } else if (act.source === "standalone") {
+            const nextTodos = standaloneTodosRef.current.map((t) =>
+              String(t.id) === String(act.todoId) ? { ...t, text: cleanText, ...(nextDue !== undefined ? { dueDate: nextDue } : {}) } : t,
+            );
+            saveStandaloneTodos({ todos: nextTodos }, { todos: standaloneTodosRef.current });
+          } else if (act.source === "journal") {
+            const listField = act.journalList === "tomorrow" ? "tomorrowTasks" : "todayTasks";
+            await mutateJournalList(listField, (arr) => ({
+              nextArr: arr.map((it) =>
+                it && String(it.id) === String(act.rawId) ? { ...it, text: cleanText, ...(nextDue !== undefined ? { dueDate: nextDue } : {}) } : it,
+              ),
+              completedItem: null,
+            }));
+          }
+        } else if (act.actionType === "deleteTodo") {
+          if (act.source === "case") {
+            const target = casesRef.current.find((c) => c.id === act.caseId);
+            if (target) {
+              const nextTodos = (target.todos || []).filter((t) => String(t.id) !== String(act.todoId));
+              saveCase({ ...target, todos: nextTodos }, { base: target, select: false });
+            }
+          } else if (act.source === "standalone") {
+            const nextTodos = standaloneTodosRef.current.filter((t) => String(t.id) !== String(act.todoId));
+            saveStandaloneTodos({ todos: nextTodos }, { todos: standaloneTodosRef.current });
+          } else if (act.source === "journal") {
+            const listField = act.journalList === "tomorrow" ? "tomorrowTasks" : "todayTasks";
+            await mutateJournalList(listField, (arr) => {
+              let removed = null;
+              const nextArr = arr.filter((it) => {
+                if (it && String(it.id) === String(act.rawId)) {
+                  removed = it;
+                  return false;
+                }
+                return true;
+              });
+              return { nextArr, completedItem: removed };
+            });
+          }
         } else if (act.actionType === "submitBrief") {
-          quickSubmitBrief(act.caseId, act.briefId, act.date || todayStr);
+          quickSubmitBrief(act.caseId, act.briefId, act.date || nowToday);
         }
         ackIds.push(act.id);
       } catch (e) {
@@ -1217,39 +1299,35 @@ export default function App() {
   useEffect(() => {
     if (!user || !casesSynced) return undefined;
     const timer = setTimeout(() => {
-      const snap = buildBridgeSnapshot({ cases, standaloneTodos, journalTasks, today: todayStr });
+      const snap = buildBridgeSnapshot({ cases, standaloneTodos, journalTasks, today: localDateStr(new Date()) });
       pushBridgeSnapshot(snap).then((res) => {
         if (res?.ok) setBridgeConnected(true);
       });
-    }, 600);
+    }, 500);
     return () => clearTimeout(timer);
   }, [user, casesSynced, cases, standaloneTodos, journalTasks]);
 
   useEffect(() => {
     if (!user || !casesSynced) return undefined;
     let alive = true;
-    const poll = async () => {
-      const data = await pollBridgeInbox();
-      if (!alive) return;
-      if (!data) {
-        setBridgeConnected(false);
-        return;
-      }
-      setBridgeConnected(true);
-      setBridgeBatches(Array.isArray(data.outboxBatches) ? data.outboxBatches : []);
-      if (Array.isArray(data.widgetActions) && data.widgetActions.length > 0) {
-        applyWidgetActions(data.widgetActions);
+    const loop = async () => {
+      while (alive) {
+        const data = await pollBridgeInbox({ wait: true });
+        if (!alive) break;
+        if (!data) {
+          setBridgeConnected(false);
+          await new Promise((r) => setTimeout(r, 5000));
+          continue;
+        }
+        setBridgeConnected(true);
+        setBridgeBatches(Array.isArray(data.outboxBatches) ? data.outboxBatches : []);
+        if (Array.isArray(data.widgetActions) && data.widgetActions.length > 0) {
+          await applyWidgetActions(data.widgetActions);
+        }
       }
     };
-    poll();
-    const timer = setInterval(poll, 4000);
-    const onFocus = () => poll();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
+    loop();
+    return () => { alive = false; };
   }, [user, casesSynced, applyWidgetActions]);
 
   // 내보내기 기록 구독 → 마지막 백업 N일 전

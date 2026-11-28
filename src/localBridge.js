@@ -3,6 +3,62 @@ import { sortPendingTodos } from "./todoSort.js";
 
 export const BRIDGE_BASE = "http://127.0.0.1:18765";
 
+const CASE_NO_RE = /20\d{2}[가-힣]{1,5}\d+/g;
+const GENERIC_LEGAL_WORDS = new Set([
+  "소장", "답변서", "준비서면", "참고서면", "의견서", "변호인의견서", "고소대리인의견서",
+  "가처분", "가처분신청서", "가압류", "신청서", "고소장", "내용증명", "사실확인서",
+  "작성", "초안", "수정", "보완", "제출", "검토", "통화", "상담",
+  "민사", "형사", "가사", "행정", "자문", "본안", "항소", "상고", "이의",
+  "청구", "손해배상", "대여금", "사건", "관련", "회신", "확인", "지급", "명령",
+]);
+
+function normToken(s) {
+  return String(s ?? "").replace(/[\s()㈜㈔·\-_.,'"#:]/g, "").toLowerCase();
+}
+
+export function matchCaseForQuickTodo(text = "", cases = []) {
+  const raw = String(text || "").trim();
+  const active = (Array.isArray(cases) ? cases : []).filter((c) => c && c.status === "진행중");
+  if (!raw || active.length === 0) return null;
+
+  // 1) 사건번호 정확 일치
+  const nums = raw.replace(/\s+/g, "").match(CASE_NO_RE) || [];
+  if (nums.length > 0) {
+    const numHits = active.filter((c) => {
+      const cn = normToken(c.caseNumber);
+      return cn && nums.some((n) => cn.includes(normToken(n)));
+    });
+    if (numHits.length === 1) return numHits[0];
+  }
+
+  // 2) 일반 법률 용어를 제외한 고유 키워드로 의뢰인 우선, 그다음 상대방·사건명 유일 매칭
+  const words = raw
+    .split(/[\s,·()_\-/]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !GENERIC_LEGAL_WORDS.has(w));
+  if (words.length === 0) return null;
+
+  const clientHits = active.filter((c) => {
+    const cl = normToken(c.client);
+    return cl.length >= 2 && words.some((w) => {
+      const nw = normToken(w);
+      return nw.length >= 2 && (cl.includes(nw) || nw.includes(cl));
+    });
+  });
+  if (clientHits.length === 1) return clientHits[0];
+
+  const generalHits = active.filter((c) => {
+    const fields = [c.client, c.opponent, c.title].map(normToken).filter((f) => f.length >= 2);
+    return words.some((w) => {
+      const nw = normToken(w);
+      return nw.length >= 2 && fields.some((f) => f.includes(nw));
+    });
+  });
+  if (generalHits.length === 1) return generalHits[0];
+
+  return null;
+}
+
 function cleanStr(v) {
   const s = String(v ?? "").trim();
   return s === "—" ? "" : s;
@@ -185,8 +241,8 @@ export function pushBridgeSnapshot(snapshot) {
   }, 2000);
 }
 
-export function pollBridgeInbox() {
-  return fetchBridge("/inbox", { method: "GET" }, 1200);
+export function pollBridgeInbox({ wait = false } = {}) {
+  return fetchBridge(wait ? "/inbox?wait=1" : "/inbox", { method: "GET" }, wait ? 11000 : 1500);
 }
 
 export function ackBridgeBatch(fileName) {

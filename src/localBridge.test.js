@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildBridgeSnapshot } from "./localBridge.js";
+import { buildBridgeSnapshot, matchCaseForQuickTodo } from "./localBridge.js";
 
 test("buildBridgeSnapshot collects bindings, schedules, todos, and briefs cleanly", () => {
   const cases = [
@@ -30,4 +30,18 @@ test("buildBridgeSnapshot collects bindings, schedules, todos, and briefs cleanl
   assert.equal(snap.sticky.todos.length, 3);
   assert.equal(snap.sticky.todos.some((t) => t.actionType === "toggleJournalTodo" && t.rawId === "j1"), true);
   assert.equal(snap.sticky.pendingBriefs.length, 1);
+});
+
+test("matchCaseForQuickTodo matches unique client or caseNumber and avoids ambiguous guesses", () => {
+  const cases = [
+    { id: "c1", title: "가나다 물품대금", client: "가나다", opponent: "마바사", caseNumber: "2026가단10000", status: "진행중" },
+    { id: "c2", title: "홍길동 대여금", client: "홍길동", opponent: "이몽룡", caseNumber: "2026가합20001", status: "진행중" },
+    { id: "c3", title: "홍길동 손해배상", client: "홍길동", opponent: "성춘향", caseNumber: "2026가합20002", status: "진행중" },
+  ];
+  assert.equal(matchCaseForQuickTodo("가나다 가처분신청서", cases)?.id, "c1");
+  assert.equal(matchCaseForQuickTodo("2026가합20002 준비서면", cases)?.id, "c3");
+  // 홍길동 사건이 2건이라 모호하면 null 반환(업무일지로 보냄)
+  assert.equal(matchCaseForQuickTodo("홍길동 준비서면 작성", cases), null);
+  // 일반 법률 용어만 있으면 매칭하지 않음
+  assert.equal(matchCaseForQuickTodo("가처분신청서 검토", cases), null);
 });
