@@ -11,7 +11,7 @@ import { normalizeTextForCaseMatching, MIN_CASE_NUMBER_MATCH_LENGTH } from "./ai
 import { upsertBrief, markBriefSubmitted, upsertTimelineEntry, upsertCaseMemo, buildCallTimelineContent } from "./caseLink.js";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE } from "./timelineActivity.js";
 import { CASE_ARRAY_FIELDS, stableStringify, diffCase } from "./caseMerge.js";
-import { MEMO_CATEGORIES } from "./utils.js";
+import { MEMO_CATEGORIES, TYPES, emptyCase } from "./utils.js";
 import { isBriefDraftingTodo, isUnrecognizedBriefTodo, briefTitleFromTodoText, moveTodoToBrief } from "./todoBrief.js";
 import { parseJsonArray, carryForwardTasks, dropResurrectedTodayTasks, carryForwardDelegatedTasks } from "./journalLogic.js";
 
@@ -40,10 +40,41 @@ const COMMON_FIELDS = ["id", "cmCaseId", "caseNumber", "op", "basis"];
 
 // 위임 업무 담당자 기본값 (업무일지 화면과 같음)
 export const DEFAULT_DELEGATED_ASSIGNEE = "정실장";
+// 신건 등록(case.create) 선택지·기본값 (CaseFormModal·utils.js 와 같음)
+export const CASE_TYPES = TYPES.slice(1);
+export const CASE_STATUSES = ["진행중", "종결"];
+export const CLOSE_RESULTS = ["승소", "일부승", "패소", "조정·화해", "취하", "기타"];
+export const DEFAULT_CASE_TYPE = "민사";
+export const DEFAULT_CASE_STATUS = "진행중";
+export const RETAINER_FIELDS = ["amount", "date", "paidAmount", "successFee", "successFeeAmount", "successFeeCollected"];
+const RETAINER_MONEY_FIELDS = new Set(["amount", "paidAmount", "successFeeAmount", "successFeeCollected"]);
+const MAX_MONEY_AMOUNT = 10_000_000_000_000;
 
-// 필드 종류: text | date | time | bool | priority | activity | memoCategory, 끝에 "!"가 붙으면 필수
+// 필드 종류: text | date | time | bool | priority | activity | memoCategory | caseType | caseStatus | closeResult | retainer, 끝에 "!"가 붙으면 필수
 // target: "journal" 인 op 는 사건이 아니라 반영하는 날(오늘)의 업무일지에 들어간다. cmCaseId 는 고르면 사건 연결만 한다.
+// target: "case.create" 인 op 는 새 사건 문서를 만든다. cmCaseId 는 생략(넣을 수 없음).
 export const OP_SPECS = {
+  "case.create": {
+    label: "신건 등록",
+    target: "case.create",
+    fields: {
+      title: "text!",
+      type: "caseType",
+      status: "caseStatus",
+      court: "text",
+      client: "text",
+      clientContact: "text",
+      opponent: "text",
+      manager: "text",
+      managerOrg: "text",
+      managerContact: "text",
+      retainer: "retainer",
+      closeResult: "closeResult",
+      closedDate: "date",
+      closeReason: "text",
+      memo: "text",
+    },
+  },
   "brief.submitted": { label: "서면 제출", fields: { title: "text!", date: "date!", details: "text" } },
   "brief.pending": { label: "제출대기 서면", fields: { title: "text!", date: "date", details: "text" } },
   deadline: { label: "기한", fields: { title: "text!", date: "date!", content: "text" } },
@@ -57,6 +88,10 @@ export const OP_SPECS = {
 
 export function isJournalOp(op) {
   return !!(typeof op === "string" && hasOwn(OP_SPECS, op) && OP_SPECS[op].target === "journal");
+}
+
+export function isCaseCreateOp(op) {
+  return !!(typeof op === "string" && hasOwn(OP_SPECS, op) && OP_SPECS[op].target === "case.create");
 }
 
 const isPlainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -82,17 +117,22 @@ function linkableDraftingTodos(caseObj, title, batchId = "") {
     && !briefs.some((b) => (t.briefId && b.id === t.briefId) || b.fromTodoId === t.id));
 }
 
-// 항목 내용의 지문(FNV-1a 32비트). 근거·사건번호·항목 id는 넣지 않는다(같은 내용이면 같은 지문).
-export function itemFingerprint(n) {
-  if (!n) return "";
-  const { id: _id, basis: _basis, caseNumber: _caseNumber, ...content } = n;
-  const text = stableStringify(content);
-  let h = 0x811c9dc5;
+function fnv1aHex(text, seed = 0x811c9dc5) {
+  let h = seed >>> 0;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, "0");
+}
+
+// 항목 내용의 지문(FNV-1a 32비트). 근거·항목 id는 넣지 않는다(같은 내용이면 같은 지문).
+// 기존 사건 대상 op 는 사건번호(대조용)를 빼고, 신건 생성(case.create)은 사건번호도 내용에 포함한다.
+export function itemFingerprint(n) {
+  if (!n) return "";
+  const { id: _id, basis: _basis, caseNumber, ...rest } = n;
+  const content = n.op === "case.create" ? { ...rest, caseNumber: caseNumber || "" } : rest;
+  return fnv1aHex(stableStringify(content), 0x811c9dc5);
 }
 
 export function isValidDate(s) {
@@ -213,6 +253,25 @@ export function claudeItemBaseId(batchId, itemId) {
   return `cl:${batchId}:${itemId}`;
 }
 
+// 신건 등록(case.create)이 만드는 고정 사건 id (64비트 해시, 콜론 없음, 21자)
+export function claudeCaseId(batchId, itemId) {
+  const key = `${batchId}\0${itemId}`;
+  return `c_cl_${fnv1aHex(key, 0x811c9dc5)}${fnv1aHex(key, 0x9e3779b9)}`;
+}
+
+// 사건 목록 안에 이 case.create 항목으로 만든 사건이 있는지 (claude 표시나 고정 사건 id)
+export function findCreatedClaudeCase(cases, batchId, itemId) {
+  const cid = claudeCaseId(batchId, itemId);
+  for (const c of asArray(cases)) {
+    if (!c || typeof c !== "object") continue;
+    const marked = c.claude && c.claude.batchId === batchId && c.claude.itemId === itemId;
+    if (marked || String(c.id ?? "") === cid) {
+      return { fp: marked ? String(c.claude.fp || "") : "", caseId: String(c.id ?? "") };
+    }
+  }
+  return null;
+}
+
 // 사건 안에 이 항목으로 만든 기록이 있는지 (claude 표시나 고정 id).
 // 있으면 { fp } (표시에 지문이 없으면 fp ""), 없으면 null
 export function findClaudeItem(caseObj, batchId, itemId) {
@@ -267,9 +326,72 @@ export function compareCaseNumber(itemCaseNumber, caseObj) {
 }
 
 // ── 항목 정규화·검사 ────────────────────────────────────────────────────────
+function checkMoneyField(name, value, errors) {
+  if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return "";
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_MONEY_AMOUNT) {
+      errors.push(`${name}는 0 이상의 정수(원)여야 함`);
+      return "";
+    }
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d{1,14}$/.test(trimmed)) {
+      errors.push(`${name}는 0 이상의 정수(원)여야 함: ${describeValue(value)}`);
+      return "";
+    }
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n > MAX_MONEY_AMOUNT) {
+      errors.push(`${name} 금액이 너무 큽니다`);
+      return "";
+    }
+    return n;
+  }
+  errors.push(`${name}는 0 이상의 정수(원)여야 함`);
+  return "";
+}
+
+function checkRetainer(value, errors) {
+  if (value === undefined || value === null) return null;
+  if (!isPlainObject(value)) {
+    errors.push("retainer는 { … } 모양이어야 함");
+    return null;
+  }
+  const unknown = Object.keys(value).filter((k) => !RETAINER_FIELDS.includes(k));
+  if (unknown.length) errors.push(`retainer에 알 수 없는 필드가 있습니다: ${unknown.join(", ")}`);
+  const out = {
+    amount: "",
+    date: "",
+    paidAmount: "",
+    successFee: "",
+    successFeeAmount: "",
+    successFeeCollected: "",
+  };
+  for (const k of RETAINER_FIELDS) {
+    if (!hasOwn(value, k)) continue;
+    if (RETAINER_MONEY_FIELDS.has(k)) {
+      out[k] = checkMoneyField(`retainer.${k}`, value[k], errors);
+    } else if (k === "date") {
+      out.date = checkField("retainer.date", "date", value.date, errors) || "";
+    } else if (k === "successFee") {
+      out.successFee = checkField("retainer.successFee", "text", value.successFee, errors) || "";
+    }
+  }
+  const hasAny = RETAINER_FIELDS.some((k) => out[k] !== "");
+  return hasAny ? out : null;
+}
+
 function checkField(name, kind, value, errors) {
   const required = kind.endsWith("!");
   const type = required ? kind.slice(0, -1) : kind;
+  if (type === "retainer") {
+    if (value === undefined || value === null) {
+      if (required) errors.push(`필수 값 없음: ${name}`);
+      return null;
+    }
+    return checkRetainer(value, errors);
+  }
   if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) {
     if (required) errors.push(`필수 값 없음: ${name}`);
     return undefined;
@@ -291,6 +413,9 @@ function checkField(name, kind, value, errors) {
       : `category는 ${CLAUDE_MEMO_CATEGORIES.join("·")} 중 하나여야 함: ${v}`);
     return undefined;
   }
+  if (type === "caseType" && !CASE_TYPES.includes(v)) { errors.push(`type은 ${CASE_TYPES.join("·")} 중 하나여야 함: ${v}`); return undefined; }
+  if (type === "caseStatus" && !CASE_STATUSES.includes(v)) { errors.push(`status는 ${CASE_STATUSES.join("·")} 중 하나여야 함: ${v}`); return undefined; }
+  if (type === "closeResult" && !CLOSE_RESULTS.includes(v)) { errors.push(`closeResult는 ${CLOSE_RESULTS.join("·")} 중 하나여야 함: ${v}`); return undefined; }
   return v;
 }
 
@@ -310,7 +435,11 @@ export function normalizeItem(item, { today = "" } = {}) {
   }
   const cmCaseId = item.cmCaseId;
   if (isBlank(cmCaseId)) {
-    if (spec.target !== "journal") errors.push("cmCaseId 없음(사건 지정 필요 — 연결 코드로 사건을 지정해 주세요)");
+    if (spec.target !== "journal" && spec.target !== "case.create") {
+      errors.push("cmCaseId 없음(사건 지정 필요 — 연결 코드로 사건을 지정해 주세요)");
+    }
+  } else if (spec.target === "case.create") {
+    errors.push("case.create에는 cmCaseId를 넣을 수 없음(신건은 앱이 새 id를 만듦)");
   } else if (typeof cmCaseId !== "string" || cmCaseId.length > 200) errors.push("cmCaseId 형식 오류");
   const caseNumber = checkField("caseNumber", "text", item.caseNumber, errors);
   const basis = checkField("basis", "text", item.basis, errors);
@@ -324,7 +453,10 @@ export function normalizeItem(item, { today = "" } = {}) {
   };
   for (const [name, kind] of Object.entries(spec.fields)) {
     const v = checkField(name, kind, item[name], errors);
-    norm[name] = kind.startsWith("bool") ? v === true : (v || "");
+    norm[name] = kind.startsWith("bool") ? v === true : kind.startsWith("retainer") ? (v || null) : (v || "");
+  }
+  if (item.op === "case.create" && norm.status !== "종결" && (norm.closeResult || norm.closedDate || norm.closeReason)) {
+    errors.push("종결 정보(closeResult·closedDate·closeReason)는 status가 '종결'일 때만 넣을 수 있음");
   }
   // 앱이 따로 관리하는 메모 제목은 쓰지 못한다(회사업무 캘린더 동기화가 덮어쓰거나 지움)
   const memoTitle = item.op === "memo" || item.op === "deadline" || (item.op === "call" && norm.asClientRequest) ? norm.title : "";
@@ -339,6 +471,10 @@ export function normalizeItem(item, { today = "" } = {}) {
   if (item.op === "memo" && !norm.date) norm.date = today;
   if (item.op === "brief.pending" && !norm.date) norm.date = today;
   if (item.op === "delegated" && !norm.assignee) norm.assignee = DEFAULT_DELEGATED_ASSIGNEE;
+  if (item.op === "case.create") {
+    if (!norm.type) norm.type = DEFAULT_CASE_TYPE;
+    if (!norm.status) norm.status = DEFAULT_CASE_STATUS;
+  }
   return { errors, norm, fp };
 }
 
@@ -455,6 +591,9 @@ export function validateBatch(batch, cases = [], ledger = null, { today = "", jo
   const ledgerMap = ledgerItems(ledger, batchId);
   const seenIds = new Set();
   const seenKeys = new Set();
+  const seenCreateCaseNumbers = new Set();
+  const seenCreateTitles = new Set();
+  const seenCreateParties = new Set();
   const pendingTitlesByCase = new Map();
   const submittedTitlesByCase = new Map();
   const linkedTodoIdsByCase = new Map(); // 같은 묶음 앞 서면 제출이 이미 이은 서면 작성 할 일
@@ -478,7 +617,11 @@ export function validateBatch(batch, cases = [], ledger = null, { today = "", jo
     let applied = false;
     if (!structural) {
       const ledgerHit = hasOwn(ledgerMap, id);
-      const found = isJournalOp(norm.op) ? findJournalClaudeItem(journalEntries, batchId, id) : findClaudeItem(caseObj, batchId, id);
+      const found = isJournalOp(norm.op)
+        ? findJournalClaudeItem(journalEntries, batchId, id)
+        : isCaseCreateOp(norm.op)
+          ? findCreatedClaudeCase(cases, batchId, id)
+          : findClaudeItem(caseObj, batchId, id);
       const prevFp = (ledgerHit && ledgerFp(ledgerMap[id])) || found?.fp || "";
       if (ledgerHit || found) {
         if (prevFp && prevFp !== fp) {
@@ -486,7 +629,15 @@ export function validateBatch(batch, cases = [], ledger = null, { today = "", jo
           errors.push("같은 묶음·항목 id로 다른 내용이 이미 반영되어 있음(묶음 id 재사용) — Claude에 새 batchId로 다시 만들어 달라고 해 주세요");
         } else {
           applied = true;
-          notes.push(ledgerHit ? "이미 반영됨(반영 기록 있음)" : isJournalOp(norm.op) ? "이미 반영됨(업무일지에 이 항목이 있음)" : "이미 반영됨(사건에 이 항목 표시가 있음)");
+          notes.push(
+            ledgerHit
+              ? "이미 반영됨(반영 기록 있음)"
+              : isJournalOp(norm.op)
+                ? "이미 반영됨(업무일지에 이 항목이 있음)"
+                : isCaseCreateOp(norm.op)
+                  ? "이미 반영됨(이 항목으로 만든 사건이 이미 있음)"
+                  : "이미 반영됨(사건에 이 항목 표시가 있음)",
+          );
         }
       }
     }
@@ -500,7 +651,23 @@ export function validateBatch(batch, cases = [], ledger = null, { today = "", jo
       else if (cmp === "app-empty") warnings.push("앱 사건에 사건번호가 없어 대조하지 못함");
     }
 
-    if (!errors.length && !applied && !structural && isJournalOp(norm.op)) {
+    if (!errors.length && !applied && !structural && isCaseCreateOp(norm.op)) {
+      if (!norm.basis) warnings.push("근거(basis) 없음");
+      warnings.push(...caseCreateWarnings(norm, cases));
+      const cnKey = cleanCaseNoKey(norm.caseNumber);
+      const titleKey = normNameKey(norm.title);
+      const clientKey = normNameKey(norm.client);
+      const opponentKey = normNameKey(norm.opponent);
+      const partiesKey = clientKey && opponentKey ? `${clientKey}|${opponentKey}` : "";
+      if (cnKey && seenCreateCaseNumbers.has(cnKey)) {
+        warnings.push("같은 묶음 안에 같은 사건번호의 신건 항목이 또 있음");
+      } else if ((titleKey && seenCreateTitles.has(titleKey)) || (partiesKey && seenCreateParties.has(partiesKey))) {
+        warnings.push("같은 묶음 안에 같은 내용의 신건 항목이 또 있음");
+      }
+      if (cnKey) seenCreateCaseNumbers.add(cnKey);
+      if (titleKey) seenCreateTitles.add(titleKey);
+      if (partiesKey) seenCreateParties.add(partiesKey);
+    } else if (!errors.length && !applied && !structural && isJournalOp(norm.op)) {
       if (caseObj && caseObj.status === "종결") warnings.push("종결 사건임");
       if (!norm.basis) warnings.push("근거(basis) 없음");
       warnings.push(...journalWarnings(norm, journalEntries, { today }));
@@ -534,9 +701,10 @@ export function validateBatch(batch, cases = [], ledger = null, { today = "", jo
   const groupMap = new Map();
   for (const r of items) {
     const journal = isJournalOp(r.op);
-    const key = journal ? "journal" : r.caseObj ? `case:${r.caseObj.id}` : `none:${r.cmCaseId}`;
+    const create = isCaseCreateOp(r.op);
+    const key = journal ? "journal" : create ? "create" : r.caseObj ? `case:${r.caseObj.id}` : `none:${r.cmCaseId}`;
     if (!groupMap.has(key)) {
-      const g = { key, journal, caseObj: journal ? null : r.caseObj, cmCaseId: journal ? "" : r.cmCaseId, items: [] };
+      const g = { key, journal, create, caseObj: journal || create ? null : r.caseObj, cmCaseId: journal || create ? "" : r.cmCaseId, items: [] };
       groupMap.set(key, g);
       groups.push(g);
     }
@@ -554,6 +722,151 @@ export function isSelectableStatus(status) {
 // 기본 선택: 정상 항목만 (경고는 사람이 보고 직접 고른다)
 export function defaultSelectedIds(report) {
   return asArray(report?.items).filter((r) => r.status === "ok").map((r) => r.id);
+}
+
+// ── 신건 등록(op case.create) ────────────────────────────────────────────────
+function normNameKey(s) {
+  const t = String(s ?? "").trim();
+  return !t || t === "—" ? "" : compact(t).toLowerCase();
+}
+
+function cleanCaseNoKey(s) {
+  const t = String(s ?? "").trim();
+  if (!t || t === "—") return "";
+  return normalizeTextForCaseMatching(t).toLowerCase() || compact(t).toLowerCase();
+}
+
+function caseBriefLabel(c) {
+  const title = c?.title || c?.id || "(이름 없음)";
+  return c?.status === "종결" ? `${title}(종결)` : title;
+}
+
+// 기존 사건 목록과 견준 신건 중복·주의 경고
+export function caseCreateWarnings(n, cases = []) {
+  const warns = [];
+  if (!n || n.op !== "case.create") return warns;
+  const list = asArray(cases).filter(Boolean);
+
+  const givenCaseNoRaw = String(n.caseNumber ?? "").trim();
+  const givenCaseNo = givenCaseNoRaw && givenCaseNoRaw !== "—" ? givenCaseNoRaw : "";
+  if (givenCaseNo) {
+    const exact = [];
+    const partial = [];
+    const givenUsable = !!usableAppCaseNumber(givenCaseNo);
+    const givenCompact = compact(givenCaseNo).toLowerCase();
+    for (const c of list) {
+      const appRaw = String(c.caseNumber ?? "").trim();
+      const appClean = appRaw && appRaw !== "—" ? appRaw : "";
+      if (!appClean) continue;
+      if (givenUsable && usableAppCaseNumber(appClean)) {
+        const cmp = compareCaseNumber(givenCaseNo, c);
+        if (cmp === "match") exact.push(c);
+        else if (cmp === "partial") partial.push(c);
+      } else if (compact(appClean).toLowerCase() === givenCompact) {
+        exact.push(c);
+      }
+    }
+    if (exact.length) {
+      warns.push(`같은 사건번호(${givenCaseNo})의 사건이 이미 있음: ${exact.map(caseBriefLabel).join(", ")}`);
+    } else if (partial.length) {
+      warns.push(`비슷한 사건번호의 사건이 이미 있음: ${partial.map((c) => `${caseBriefLabel(c)} ${c.caseNumber}`).join(", ")}`);
+    }
+  }
+
+  const active = list.filter((c) => c.status !== "종결");
+  const titleKey = normNameKey(n.title);
+  if (titleKey) {
+    const sameTitle = active.filter((c) => normNameKey(c.title) === titleKey);
+    if (sameTitle.length) {
+      warns.push(`같은 사건명의 진행중 사건이 이미 있음: ${sameTitle.map((c) => c.title).join(", ")}`);
+    }
+  }
+
+  const clientKey = normNameKey(n.client);
+  const opponentKey = normNameKey(n.opponent);
+  if (clientKey && opponentKey) {
+    const sameParties = active.filter((c) => normNameKey(c.client) === clientKey && normNameKey(c.opponent) === opponentKey);
+    if (sameParties.length) {
+      warns.push(`같은 의뢰인·상대방(${n.client} / ${n.opponent})의 진행중 사건이 이미 있음: ${sameParties.map((c) => c.title).join(", ")}`);
+    }
+  }
+
+  if (n.status === "종결") {
+    warns.push("종결 상태로 신건을 등록함");
+  }
+  return warns;
+}
+
+// 신건 등록 항목(normalizeItem 결과) → 앱 사건 문서 객체(emptyCase() 모양과 일치)
+export function buildNewCaseFromItem(n, { batchId, fp = "", today = "" } = {}) {
+  const id = claudeCaseId(batchId, n.id);
+  const mark = { batchId, itemId: n.id, fp: fp || itemFingerprint(n) };
+  const r = n.retainer || {};
+  const closed = (n.status || DEFAULT_CASE_STATUS) === "종결";
+  const cleanCaseNo = String(n.caseNumber ?? "").trim();
+  const timeline = n.memo
+    ? [{
+      id: `${claudeItemBaseId(batchId, n.id)}:memo`,
+      date: today || r.date || "",
+      content: "신건 등록 메모",
+      detail: n.memo,
+      activityType: DEFAULT_TIMELINE_ACTIVITY_TYPE,
+      claude: { ...mark },
+    }]
+    : [];
+  return {
+    ...emptyCase(),
+    id,
+    title: n.title,
+    type: n.type || DEFAULT_CASE_TYPE,
+    status: n.status || DEFAULT_CASE_STATUS,
+    client: n.client || "",
+    clientContact: n.clientContact || "",
+    opponent: n.opponent || "",
+    manager: n.manager || "",
+    managerOrg: n.managerOrg || "",
+    managerContact: n.managerContact || "",
+    court: n.court || "",
+    caseNumber: cleanCaseNo === "—" ? "" : cleanCaseNo,
+    retainer: {
+      amount: r.amount ?? "",
+      date: r.date || "",
+      successFee: r.successFee || "",
+      successFeeAmount: r.successFeeAmount ?? "",
+      paidAmount: r.paidAmount ?? "",
+      successFeeCollected: r.successFeeCollected ?? "",
+    },
+    closeResult: closed ? (n.closeResult || "") : "",
+    closedDate: closed ? (n.closedDate || "") : "",
+    closeReason: closed ? (n.closeReason || "") : "",
+    hearings: [],
+    timeline,
+    memos: [],
+    documents: [],
+    todos: [],
+    briefs: [],
+    claude: mark,
+  };
+}
+
+// 고른 신건 등록 항목을 사건 생성 계획으로 만든다: [{ caseId, itemId, fp, newCase, guard }]
+export function planCaseCreates(batch, cases = [], selectedItemIds = [], { today = "", ledger = null, seen = null, journalEntries = null } = {}) {
+  const selected = new Set((selectedItemIds ? [...selectedItemIds] : []).map(String));
+  const report = validateBatch(batch, cases, ledger, { today, journalEntries });
+  const plan = [];
+  for (const r of report.items) {
+    if (!selected.has(r.id) || !isSelectableStatus(r.status) || !isCaseCreateOp(r.op)) continue;
+    if (seen && seen[r.id] === "ok" && r.status !== "ok") continue;
+    const newCase = buildNewCaseFromItem(r.norm, { batchId: batch.batchId, fp: r.fp, today });
+    plan.push({
+      caseId: newCase.id,
+      itemId: r.id,
+      fp: r.fp,
+      newCase,
+      guard: { batchId: batch.batchId, mode: "create", items: [{ itemId: r.id, fp: r.fp }] },
+    });
+  }
+  return plan;
 }
 
 // ── 업무일지 위임 업무(op delegated) ─────────────────────────────────────────
@@ -814,7 +1127,7 @@ export function planBatch(batch, cases = [], selectedItemIds = [], { today = "",
   const report = validateBatch(batch, cases, ledger, { today, journalEntries });
   const byCase = new Map();
   for (const r of report.items) {
-    if (!selected.has(r.id) || !isSelectableStatus(r.status) || !r.caseObj || isJournalOp(r.op)) continue;
+    if (!selected.has(r.id) || !isSelectableStatus(r.status) || !r.caseObj || isJournalOp(r.op) || isCaseCreateOp(r.op)) continue;
     if (seen && seen[r.id] === "ok" && r.status !== "ok") continue;
     const key = String(r.caseObj.id);
     if (!byCase.has(key)) byCase.set(key, { caseObj: r.caseObj, entries: [] });
@@ -853,7 +1166,43 @@ export function opLabel(op) {
 export function describeItem(n) {
   if (!n) return { title: "(읽을 수 없는 항목)", meta: "", body: "" };
   const join = (...xs) => xs.filter(Boolean).join(" · ");
+  const fmtWon = (v) => (typeof v === "number" ? `${v.toLocaleString()}원` : "");
   switch (n.op) {
+    case "case.create": {
+      const lines = [];
+      const clientText = n.client ? `${n.client}${n.clientContact ? ` (${n.clientContact})` : ""}` : (n.clientContact || "");
+      const partyParts = [clientText && `의뢰인 ${clientText}`, n.opponent && `상대방 ${n.opponent}`].filter(Boolean);
+      if (partyParts.length) lines.push(partyParts.join(" · "));
+      const managerParts = [n.manager, n.managerOrg, n.managerContact].filter(Boolean);
+      if (managerParts.length) lines.push(`담당자: ${managerParts.join(" · ")}`);
+      const r = n.retainer;
+      if (r) {
+        const rParts = [
+          fmtWon(r.amount) && `착수금 ${fmtWon(r.amount)}`,
+          fmtWon(r.paidAmount) && `입금 ${fmtWon(r.paidAmount)}`,
+          r.date && `수임일 ${r.date}`,
+          r.successFee && `성공보수 ${r.successFee}`,
+          fmtWon(r.successFeeAmount) && `약정 ${fmtWon(r.successFeeAmount)}`,
+          fmtWon(r.successFeeCollected) && `수금 ${fmtWon(r.successFeeCollected)}`,
+        ].filter(Boolean);
+        if (rParts.length) lines.push(`선임약정: ${rParts.join(" · ")}`);
+      }
+      if (n.status === "종결") {
+        const closeParts = [n.closeResult, n.closedDate && `확정 ${n.closedDate}`, n.closeReason].filter(Boolean);
+        if (closeParts.length) lines.push(`종결: ${closeParts.join(" · ")}`);
+      }
+      if (n.memo) lines.push(`메모: ${n.memo}`);
+      return {
+        title: n.title,
+        meta: join(
+          n.type || DEFAULT_CASE_TYPE,
+          n.status || DEFAULT_CASE_STATUS,
+          n.court,
+          n.caseNumber && n.caseNumber !== "—" && n.caseNumber,
+        ),
+        body: lines.join("\n"),
+      };
+    }
     case "brief.submitted": return { title: `${n.title} 제출`, meta: join(`제출일 ${n.date}`), body: n.details };
     case "brief.pending": return { title: n.title, meta: join("제출대기 서면 추가", n.date && `작성일 ${n.date}`), body: n.details };
     case "deadline": return { title: n.title, meta: join(`기한 ${n.date}`), body: n.content };

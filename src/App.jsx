@@ -13,7 +13,7 @@ import OverviewTab from "./components/OverviewTab";
 import TodosTab from "./components/TodosTab";
 import AiParseModal from "./components/AiParseModal";
 import ClaudeInboxModal from "./components/ClaudeInboxModal";
-import { planBatch, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildAllBindingsExport, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
+import { planBatch, planCaseCreates, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildAllBindingsExport, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
 import { resolveClaudeGuard, claudeLedgerEntries } from "./claudeGuard";
 import CaseFormModal from "./components/CaseFormModal";
 import { fetchCalendarEvents, syncEventsWithCases, mergeCalendarEventIntoCase, fetchWorkCalendarEvents, syncWorkEventsWithCases, inferCaseType, fetchWorkTasks, matchTasksToCases, mergeTaskIntoCaseTodos } from "./calendarSync";
@@ -91,6 +91,39 @@ async function commitClaudeDiff(uid, caseId, diff) {
   return { result, committedDiff };
 }
 
+// Claude 반영의 신건 등록(op case.create): 새 사건 문서와 반영 기록(meta/claudeInbox)을 한 트랜잭션에서 읽고 쓴다.
+//  - 이미 반영 기록에 있거나(사용자가 지운 뒤 되살리지 않음) 서버에 같은 사건 id 가 이미 있으면 덮어쓰지 않고 건너뛴다.
+//  - 새로 생성한 경우에만 사건 문서와 반영 기록을 함께 기록한다.
+async function commitClaudeCreateCase(uid, caseId, diff, newCase) {
+  const ref = doc(db, "users", uid, "cases", caseId);
+  const ledgerRef = doc(db, "users", uid, "meta", "claudeInbox");
+  const guard = diff.claude;
+  const resultKey = `${caseId}|${guard.batchId}`;
+  let committedDiff = null;
+  const result = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const ledgerSnap = await tx.get(ledgerRef);
+    const latest = snap.exists() ? normalizeCaseDoc(snap.data(), todayStr) : null;
+    const ledger = ledgerSnap.exists() ? ledgerSnap.data() : null;
+    const { applied, skipped } = resolveClaudeGuard(latest, diff, { skipItemIds: [...ledgerItemIds(ledger, guard.batchId)] });
+    if (applied.length && newCase) {
+      tx.set(ref, newCase);
+      const entries = claudeLedgerEntries(guard, applied, skipped, caseId);
+      if (Object.keys(entries).length) tx.set(ledgerRef, buildLedgerPatch(guard.batchId, entries, new Date().toISOString()), { merge: true });
+      claudeCommitResults.set(resultKey, { applied, skipped });
+      // 빈 diff 를 두면 서버 스냅샷이 올 때까지 newCase 를 겹쳐 보여 주고, 도착 즉시 정리되며 다른 기기 수정을 덮지 않는다.
+      committedDiff = { set: {}, arrays: {} };
+      return "created";
+    }
+    const entries = claudeLedgerEntries(guard, [], skipped, caseId);
+    if (Object.keys(entries).length) tx.set(ledgerRef, buildLedgerPatch(guard.batchId, entries, new Date().toISOString()), { merge: true });
+    claudeCommitResults.set(resultKey, { applied: [], skipped });
+    committedDiff = null;
+    return "unchanged";
+  });
+  return { result, committedDiff };
+}
+
 // Claude 반영의 위임 업무(op delegated): 반영하는 날의 업무일지 문서와 반영 기록을 한 트랜잭션에서 읽고 쓴다.
 //  - 저장 순간의 그날 일지에 없는 항목만 얹는다(다른 기기에서 그 사이 고친 칸은 그대로). 일지가 없으면 할 일 이월을 넣어 만든다.
 //  - 반영 기록에 이미 있는 항목은 건너뛰고, 들어갔거나 이미 있던 항목은 반영 기록에 남긴다.
@@ -114,7 +147,10 @@ async function commitClaudeJournal(uid, batchId, dateKey, planned, journalEntrie
 // 서버의 최신 사건 문서를 읽어 이번 수정분(diff)만 얹는다.
 // 트랜잭션이므로 읽은 뒤 다른 기기가 고치면 다시 읽어 얹는다 → 옛 판본으로 문서 전체를 덮어쓰지 않는다.
 async function commitCaseDiff(uid, caseId, diff, newCase) {
-  if (diff && diff.claude && caseId !== STANDALONE_TODOS_CASE_ID) return commitClaudeDiff(uid, caseId, diff);
+  if (diff && diff.claude && caseId !== STANDALONE_TODOS_CASE_ID) {
+    if (diff.claude.mode === "create") return commitClaudeCreateCase(uid, caseId, diff, newCase);
+    return commitClaudeDiff(uid, caseId, diff);
+  }
   if (caseId === STANDALONE_TODOS_CASE_ID) {
     const ref = doc(db, "users", uid, "meta", "standaloneTodos");
     return runTransaction(db, async (tx) => {
@@ -347,7 +383,7 @@ export default function App() {
     const from = base === undefined ? (casesRef.current.find(x => x.id === clean.id) || null) : base;
     const work = from
       ? writer.submit(clean.id, claudeGuard ? { ...diffCase(from, clean), claude: claudeGuard } : diffCase(from, clean))
-      : writer.submit(clean.id, diffCase({ id: clean.id }, clean), { newCase: clean });
+      : writer.submit(clean.id, claudeGuard ? { ...diffCase({ id: clean.id }, clean), claude: claudeGuard } : diffCase({ id: clean.id }, clean), { newCase: clean });
     work.catch(() => {}); // 실패는 상단 배너(writerState.error)로 알린다
     return work;
   }, [user]);
@@ -698,16 +734,22 @@ export default function App() {
     if (!ledgerState?.serverSeen) throw new Error("반영 기록을 서버에서 아직 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
     const journalEntriesNow = journalEntriesRef.current;
     const plan = planBatch(batch, casesRef.current, selectedIds, { today: todayStr, ledger: ledgerState.data, seen, journalEntries: journalEntriesNow });
+    const createPlan = planCaseCreates(batch, casesRef.current, selectedIds, { today: todayStr, ledger: ledgerState.data, seen, journalEntries: journalEntriesNow });
     const journalPlan = planJournalItems(batch, casesRef.current, selectedIds, {
       today: todayStr, ledger: ledgerState.data, seen, journalEntries: journalEntriesNow, createdAt: new Date().toISOString(),
     });
     if (journalPlan.items.length && !journalServerSeen) throw new Error("업무일지를 서버에서 아직 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
-    const planned = plan.reduce((n, ch) => n + ch.itemIds.length, 0) + journalPlan.items.length;
+    const planned = plan.reduce((n, ch) => n + ch.itemIds.length, 0) + createPlan.length + journalPlan.items.length;
     const summary = {
       cases: 0, items: 0, pendingItems: 0, failedCases: 0, failedItems: 0, skipped: selectedIds.length - planned,
       journalItems: 0, journalPending: 0, journalFailed: 0,
+      createdCases: 0, createdPending: 0, createdFailed: 0, createdCaseIds: [],
     };
     const withTimeout = (work, ms = 25000) => Promise.race([work, new Promise((res) => setTimeout(() => res("pending"), ms))]);
+    const SAVED = ["saved", "created", "unchanged"];
+    const resultKey = (caseId) => `${caseId}|${batch.batchId}`;
+    const settle = (p) => p.then((value) => ({ status: "fulfilled", value }), (reason) => ({ status: "rejected", reason }));
+
     // 위임 업무 → 오늘 업무일지 (사건 저장보다 먼저: 같은 반영 기록 문서를 쓰므로 차례로)
     if (journalPlan.items.length) {
       const n = journalPlan.items.length;
@@ -720,45 +762,98 @@ export default function App() {
         summary.journalFailed += n;
       }
     }
-    if (!plan.length) return summary;
 
-    const SAVED = ["saved", "created", "unchanged"];
-    const resultKey = (ch) => `${ch.caseId}|${batch.batchId}`;
-    plan.forEach((ch) => claudeCommitResults.delete(resultKey(ch)));
-    const settle = (p) => p.then((value) => ({ status: "fulfilled", value }), (reason) => ({ status: "rejected", reason }));
-    // 사건마다 차례로 저장한다(사건 저장이 모두 같은 반영 기록 문서를 함께 쓰므로 동시에 보내면 서로 다툰다).
-    // 연결이 느려 한 곳이 대기로 넘어가면 나머지는 대기열에 넣고 기다리지 않는다(대기열이 이어서 저장).
-    const results = [];
-    let slow = false;
-    for (const ch of plan) {
-      const work = saveCase(ch.next, { base: ch.base, select: false, claudeGuard: ch.guard });
-      if (slow) { work.catch(() => {}); results.push({ status: "fulfilled", value: "pending" }); continue; }
-      const r = await settle(withTimeout(work));
-      results.push(r);
-      if (r.status === "fulfilled" && r.value === "pending") slow = true;
-    }
-    results.forEach((r, i) => {
-      const ch = plan[i];
-      const n = ch.itemIds.length;
-      if (r.status === "fulfilled" && SAVED.includes(r.value)) {
-        const info = claudeCommitResults.get(resultKey(ch));
-        claudeCommitResults.delete(resultKey(ch));
-        const done = info ? info.applied.length : n;
-        if (done) summary.cases++;
-        summary.items += done;
-        summary.skipped += n - done; // 저장 순간 이미 있거나 다른 기기에서 처리·삭제된 항목
-      } else if (r.status === "fulfilled" && r.value === "pending") {
-        summary.cases++; summary.items += n; summary.pendingItems += n;
-      } else {
-        summary.failedCases++; summary.failedItems += n;
+    // 신건 등록(case.create): 기존 신건 저장 경로(saveCase → caseWriter)로 차례로 저장
+    const createdNewCases = [];
+    if (createPlan.length) {
+      createPlan.forEach((ch) => claudeCommitResults.delete(resultKey(ch.caseId)));
+      const createResults = [];
+      let slowCreate = false;
+      for (const ch of createPlan) {
+        const work = saveCase(ch.newCase, { base: null, select: false, claudeGuard: ch.guard });
+        if (slowCreate) { work.catch(() => {}); createResults.push({ status: "fulfilled", value: "pending" }); continue; }
+        const r = await settle(withTimeout(work));
+        createResults.push(r);
+        if (r.status === "fulfilled" && r.value === "pending") slowCreate = true;
       }
-    });
+      createResults.forEach((r, i) => {
+        const ch = createPlan[i];
+        if (r.status === "fulfilled" && SAVED.includes(r.value)) {
+          const info = claudeCommitResults.get(resultKey(ch.caseId));
+          claudeCommitResults.delete(resultKey(ch.caseId));
+          const done = info ? info.applied.length : (r.value === "created" ? 1 : 0);
+          if (done) {
+            summary.createdCases += done;
+            summary.createdCaseIds.push(ch.caseId);
+            createdNewCases.push(ch.newCase);
+          } else {
+            summary.skipped += 1;
+          }
+        } else if (r.status === "fulfilled" && r.value === "pending") {
+          summary.createdCases += 1;
+          summary.createdPending += 1;
+          summary.createdCaseIds.push(ch.caseId);
+          createdNewCases.push(ch.newCase);
+        } else {
+          summary.createdFailed += 1;
+        }
+      });
+    }
+
+    if (plan.length) {
+      plan.forEach((ch) => claudeCommitResults.delete(resultKey(ch.caseId)));
+      // 사건마다 차례로 저장한다(사건 저장이 모두 같은 반영 기록 문서를 함께 쓰므로 동시에 보내면 서로 다툰다).
+      // 연결이 느려 한 곳이 대기로 넘어가면 나머지는 대기열에 넣고 기다리지 않는다(대기열이 이어서 저장).
+      const results = [];
+      let slow = false;
+      for (const ch of plan) {
+        const work = saveCase(ch.next, { base: ch.base, select: false, claudeGuard: ch.guard });
+        if (slow) { work.catch(() => {}); results.push({ status: "fulfilled", value: "pending" }); continue; }
+        const r = await settle(withTimeout(work));
+        results.push(r);
+        if (r.status === "fulfilled" && r.value === "pending") slow = true;
+      }
+      results.forEach((r, i) => {
+        const ch = plan[i];
+        const n = ch.itemIds.length;
+        if (r.status === "fulfilled" && SAVED.includes(r.value)) {
+          const info = claudeCommitResults.get(resultKey(ch.caseId));
+          claudeCommitResults.delete(resultKey(ch.caseId));
+          const done = info ? info.applied.length : n;
+          if (done) summary.cases++;
+          summary.items += done;
+          summary.skipped += n - done; // 저장 순간 이미 있거나 다른 기기에서 처리·삭제된 항목
+        } else if (r.status === "fulfilled" && r.value === "pending") {
+          summary.cases++; summary.items += n; summary.pendingItems += n;
+        } else {
+          summary.failedCases++; summary.failedItems += n;
+        }
+      });
+    }
+
+    if (createdNewCases.length > 0) {
+      setSelectedId(createdNewCases[0].id);
+      // 생성 직후 로컬 브리지 스냅샷에 새 사건(cmCaseId)이 지연 없이 바로 포함되도록 즉시 동기화한다.
+      const existingIds = new Set(casesRef.current.map((c) => c?.id));
+      const mergedForSnapshot = [...casesRef.current, ...createdNewCases.filter((c) => !existingIds.has(c.id))];
+      const snap = buildBridgeSnapshot({
+        cases: mergedForSnapshot,
+        standaloneTodos: standaloneTodosRef.current,
+        journalTasks: journalPendingTasks(journalEntriesRef.current, journalTodayKey()),
+        today: localDateStr(new Date()),
+      });
+      pushBridgeSnapshot(snap).then((res) => {
+        if (res?.ok) setBridgeConnected(true);
+      });
+    }
 
     // 반영 기록 문서가 너무 커지지 않게 오래된 묶음을 정리한다(실패해도 반영에는 영향 없음)
-    const prune = ledgerBatchesToPrune(claudeLedgerRef.current?.data).filter((id) => id !== batch.batchId);
-    if (prune.length) {
-      const args = prune.flatMap((id) => [new FieldPath("batches", id), deleteField()]);
-      updateDoc(doc(db, "users", user.uid, "meta", "claudeInbox"), ...args).catch((e) => console.warn("Claude 반영 기록 정리 실패", e));
+    if (summary.items || summary.journalItems || summary.createdCases) {
+      const prune = ledgerBatchesToPrune(claudeLedgerRef.current?.data).filter((id) => id !== batch.batchId);
+      if (prune.length) {
+        const args = prune.flatMap((id) => [new FieldPath("batches", id), deleteField()]);
+        updateDoc(doc(db, "users", user.uid, "meta", "claudeInbox"), ...args).catch((e) => console.warn("Claude 반영 기록 정리 실패", e));
+      }
     }
     return summary;
   }, [user, casesSynced, saveCase, journalServerSeen]);

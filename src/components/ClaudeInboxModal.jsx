@@ -13,6 +13,7 @@ const STATUS_STYLE = {
 
 function caseHeading(group) {
   if (group.journal) return { title: "업무일지 · 위임 업무", sub: `반영하면 오늘(${todayStr}) 업무일지 위임 업무에 들어갑니다` };
+  if (group.create) return { title: "신건 등록", sub: "반영하면 새 사건이 생성되고 로컬 브리지 스냅샷에도 바로 포함됩니다", create: true };
   const c = group.caseObj;
   if (!c) return { title: group.cmCaseId ? `앱에 없는 사건 (${group.cmCaseId})` : "사건 지정 없음", sub: "" };
   const sub = [c.client && `의뢰인 ${c.client}`, c.court && c.court !== "—" && c.court, c.caseNumber && c.caseNumber !== "—" && c.caseNumber]
@@ -24,10 +25,19 @@ function resultMessage(r) {
   if (!r) return null;
   const journalItems = r.journalItems || 0;
   const journalFailed = r.journalFailed || 0;
-  if (r.items === 0 && r.failedItems === 0 && journalItems === 0 && journalFailed === 0) {
+  const createdCases = r.createdCases || 0;
+  const createdPending = r.createdPending || 0;
+  const createdFailed = r.createdFailed || 0;
+  if (r.items === 0 && r.failedItems === 0 && journalItems === 0 && journalFailed === 0 && createdCases === 0 && createdFailed === 0) {
     return { tone: "warn", text: `반영할 항목이 없었습니다${r.skipped ? `(고른 ${r.skipped}건은 그 사이 이미 반영되었거나 상태가 바뀌어 건너뜀. 다시 확인해 주세요)` : ""}.` };
   }
   const parts = [];
+  if (createdCases) {
+    parts.push(createdPending
+      ? `신건 ${createdCases}건 등록은 서버 연결이 느려 저장을 이어서 진행합니다(이 기기에 보관되어 연결되면 자동 저장)`
+      : `신건 ${createdCases}건을 등록했습니다(서버 저장 확인)`);
+  }
+  if (createdFailed) parts.push(`신건 ${createdFailed}건 등록 실패 — 새로고침 뒤 다시 확인해 주세요`);
   if (r.items) {
     parts.push(`사건 ${r.cases}곳에 ${r.items}건을 반영했습니다`);
     parts.push(r.pendingItems
@@ -42,7 +52,7 @@ function resultMessage(r) {
   if (journalFailed) parts.push(`업무일지 위임 업무 ${journalFailed}건 저장 실패 — 새로고침 뒤 다시 확인해 주세요`);
   if (r.skipped) parts.push(`고른 항목 중 ${r.skipped}건은 상태가 바뀌어 건너뜀(다시 확인해 주세요)`);
   if (r.failedItems) parts.push(`${r.failedCases}곳 ${r.failedItems}건 저장 실패 — 새로고침 뒤 다시 확인해 주세요`);
-  return { tone: r.failedItems || journalFailed ? "err" : r.pendingItems || r.journalPending || r.skipped ? "warn" : "ok", text: parts.join(". ") + "." };
+  return { tone: r.failedItems || journalFailed || createdFailed ? "err" : r.pendingItems || r.journalPending || createdPending || r.skipped ? "warn" : "ok", text: parts.join(". ") + "." };
 }
 
 export default function ClaudeInboxModal({
@@ -178,7 +188,7 @@ export default function ClaudeInboxModal({
       const r = await onApply(batch, chosen.map((x) => x.id), Object.fromEntries(chosen.map((x) => [x.id, x.status])));
       setResult(r);
       setSelected(new Set());
-      if (activeQueuedFile && onAckQueuedFile && !r.failedItems && !r.journalFailed) {
+      if (activeQueuedFile && onAckQueuedFile && !r.failedItems && !r.journalFailed && !r.createdFailed) {
         await onAckQueuedFile(activeQueuedFile);
       }
     } catch (e) {
@@ -287,7 +297,8 @@ export default function ClaudeInboxModal({
                 return (
                   <div key={g.key} className="space-y-2">
                     <div className="flex items-baseline gap-2 flex-wrap border-b border-slate-100 pb-1">
-                      <span className={`text-sm font-bold ${g.caseObj || g.journal ? "text-slate-800" : "text-red-600"}`}>{h.title}</span>
+                      <span className={`text-sm font-bold ${g.caseObj || g.journal || g.create ? "text-slate-800" : "text-red-600"}`}>{h.title}</span>
+                      {h.create && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">새 사건</span>}
                       {h.closed && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">종결</span>}
                       {h.sub && <span className="text-[11px] text-slate-400">{h.sub}</span>}
                     </div>
@@ -296,6 +307,7 @@ export default function ClaudeInboxModal({
                       const d = describeItem(r.norm);
                       const selectable = isSelectableStatus(r.status);
                       const checked = selectable && selected.has(r.id);
+                      const isCreate = r.op === "case.create";
                       return (
                         <label key={`${r.index}-${r.id}`}
                           className={`flex gap-2.5 border rounded-xl p-3 ${st.box} ${selectable ? "cursor-pointer" : "cursor-not-allowed"}`}>
@@ -304,12 +316,16 @@ export default function ClaudeInboxModal({
                             aria-label={`${opLabel(r.op)} ${d.title}`} />
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-start gap-2">
-                              <span className="text-[10px] px-1.5 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200 flex-shrink-0 mt-0.5">{opLabel(r.op)}</span>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded border flex-shrink-0 mt-0.5 ${
+                                isCreate
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-indigo-50 text-indigo-700 border-indigo-200"
+                              }`}>{opLabel(r.op)}</span>
                               <span className={`text-sm font-medium leading-snug break-words min-w-0 flex-1 ${r.status === "applied" ? "text-slate-500" : "text-slate-800"}`}>{d.title}</span>
                               <span className={`text-[10px] px-1.5 py-0.5 rounded-full border flex-shrink-0 ${st.badge}`}>{st.label}</span>
                             </div>
                             {d.meta && <div className="text-xs text-slate-500">{d.meta}</div>}
-                            {d.body && <div className="text-xs text-slate-600 whitespace-pre-wrap break-words line-clamp-3">{d.body}</div>}
+                            {d.body && <div className={`text-xs text-slate-600 whitespace-pre-wrap break-words ${isCreate ? "" : "line-clamp-3"}`}>{d.body}</div>}
                             {r.norm?.basis && <div className="text-[11px] text-slate-400 break-words">근거: {r.norm.basis}</div>}
                             {r.errors.map((m, i) => <div key={`e${i}`} className="text-[11px] text-red-600">✗ {m}</div>)}
                             {r.warnings.map((m, i) => <div key={`w${i}`} className="text-[11px] text-amber-700">⚠ {m}</div>)}

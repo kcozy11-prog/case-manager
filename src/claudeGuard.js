@@ -9,7 +9,8 @@
 //     서면과 이어졌거나, 문구가 바뀌었으면 그 항목 전체를 건너뛴다(서면을 따로 만들지 않음 — 다시 붙여넣으면 새로 판정).
 //  모양: diff.claude = {
 //    batchId,
-//    items: [{ itemId, fp, created: [{ field, key }], briefPatch?: { key, set, fillDetails }, todoPatch?: { key, set, prev } }],
+//    mode?: "create", // 신건 등록(case.create): 서버 문서가 없고 반영 기록에도 없을 때만 생성
+//    items: [{ itemId, fp, created?: [{ field, key }], briefPatch?: { key, set, fillDetails }, todoPatch?: { key, set, prev } }],
 //  }   (key 는 caseMerge 의 항목 열쇠 "id:<id>")
 //  화면 겹쳐 보기(caseMerge.applyCaseDiff)와 서버 저장(App.commitCaseDiff)이 같은 규칙을 쓴다.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,11 +35,22 @@ export function resolveClaudeGuard(latest, diff, { skipItemIds = [] } = {}) {
   const guard = diff && diff.claude;
   if (!guard || !Array.isArray(guard.items)) return { diff, applied: [], skipped: [] };
   const { claude: _guard, ...rest } = diff;
+  const skipSet = new Set(asArray(skipItemIds).map(String));
+  if (guard.mode === "create") {
+    const g = guard.items[0];
+    if (!g) return { diff: { ...rest, set: {}, arrays: {} }, applied: [], skipped: [] };
+    if (skipSet.has(String(g.itemId))) {
+      return { diff: { ...rest, set: {}, arrays: {} }, applied: [], skipped: [{ itemId: g.itemId, reason: "ledger" }] };
+    }
+    if (latest && typeof latest === "object" && Object.keys(latest).length > 0) {
+      return { diff: { ...rest, set: {}, arrays: {} }, applied: [], skipped: [{ itemId: g.itemId, reason: "present" }] };
+    }
+    return { diff: rest, applied: [g.itemId], skipped: [] };
+  }
   const arrays = {};
   for (const [field, d] of Object.entries(diff.arrays || {})) {
     arrays[field] = { upserts: asArray(d?.upserts).slice(), removed: asArray(d?.removed).slice() };
   }
-  const skipSet = new Set(asArray(skipItemIds).map(String));
   const present = (field, key) => asArray(latest?.[field]).some((x) => idKey(x) === key);
   const drop = (field, key) => {
     if (arrays[field]) arrays[field].upserts = arrays[field].upserts.filter((u) => u.key !== key);
