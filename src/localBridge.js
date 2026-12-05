@@ -1,5 +1,6 @@
 import { diffDaysStr } from "./briefing.js";
 import { sortPendingTodos } from "./todoSort.js";
+import { isNonHearingEventType } from "./officialSchedules.js";
 
 export const BRIDGE_BASE = "http://127.0.0.1:18765";
 
@@ -89,7 +90,7 @@ export function buildBridgeSnapshot({ cases = [], standaloneTodos = [], journalT
     }
 
     for (const h of c.hearings || []) {
-      if (!h || !h.date) continue;
+      if (!h || !h.date || isNonHearingEventType(h)) continue;
       const d = diffDaysStr(h.date, today);
       if (d === null || d < 0 || d > 7) continue;
       urgentSchedules.push({

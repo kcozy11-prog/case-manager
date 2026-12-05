@@ -231,3 +231,41 @@ export function buildDemoCases(todayDateStr) {
     },
   ];
 }
+
+export function buildDemoSchedules() {
+  return {
+    officialSchedules: {
+      "demo-off-1": {
+        id: "demo-off-1",
+        summary: "법무법인 이신 주간 파트너 회의",
+        date: addDays(today, 1),
+        time: "10:00",
+        location: "대회의실",
+        category: "회의",
+        memo: "주요 사건 진행 공유 및 신규 자문 검토",
+        source: "auto",
+      },
+      "demo-off-2": {
+        id: "demo-off-2",
+        summary: "대한변협 공동주택 분쟁 실무 세미나",
+        date: addDays(today, 5),
+        time: "15:00",
+        location: "서초 변호사회관",
+        category: "공적 일정",
+        memo: "",
+        source: "auto",
+      },
+    },
+    consultations: {
+      "demo-con-1": {
+        id: "demo-con-1",
+        summary: "김서연 임대차보증금 상담",
+        date: addDays(today, 2),
+        time: "14:00",
+        location: "상담실 2",
+        memo: "계약서 사본 지참 예정",
+        source: "auto",
+      },
+    },
+  };
+}

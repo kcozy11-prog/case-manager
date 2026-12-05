@@ -3,6 +3,7 @@ import { dday, fmtDate } from "../utils";
 import { buildPendingTodos } from "../statsTodos";
 import { yesterdayStr } from "../briefing";
 import { formatDotDateWithDay, isDeadlineUnconfirmed } from "../deadlineRules";
+import { isNonHearingEventType } from "../officialSchedules";
 import { TypeBadge } from "./Badges";
 
 function KpiCard({ value, label, sub, tone = "default", onClick }) {
@@ -40,6 +41,8 @@ export default function DashboardView({
   cases = [],
   standaloneTodos = [],
   journalTasks = [],
+  officialSchedules = {},
+  consultations = {},
   todayDateStr,
   userName = "김명진 변호사",
   onSelectCase,
@@ -52,6 +55,7 @@ export default function DashboardView({
   onOpenClientNotice,
 }) {
   const [todoTab, setTodoTab] = useState("todos"); // todos | briefs
+  const [scheduleFilter, setScheduleFilter] = useState("all"); // all | hearing | official | consult
   const [rightBottomTab, setRightBottomTab] = useState("starred"); // starred | recent
   const [quickText, setQuickText] = useState("");
   const [quickDue, setQuickDue] = useState("");
@@ -97,39 +101,106 @@ export default function DashboardView({
     [allDeadlines],
   );
 
-  // 오늘과 14일 내 예정 기일
-  const upcomingHearings = useMemo(() => {
+  // 오늘과 14일 내 전체 일정 (법원/수사 기일 vs LBOX 회의/공적 일정 vs 수임 전 상담 명확 분리)
+  const upcomingSchedules = useMemo(() => {
     const out = [];
     for (const c of activeCases) {
       for (const h of c.hearings || []) {
         if (!h || !h.date) continue;
         const d = dday(h.date);
         if (d === null || d < 0 || d > 14) continue;
+        const isOff = isNonHearingEventType(h);
         out.push({
-          ...h,
+          key: `h:${c.id}:${h.id}`,
+          kind: isOff ? "official" : "hearing",
+          category: isOff ? (h.type || "공적 일정") : "기일",
+          date: h.date,
+          time: h.time || "",
+          dday: d,
+          title: isOff ? (h.summary || c.title) : c.title,
+          sub: isOff
+            ? [c.title, h.result].filter(Boolean).join(" / ")
+            : `${h.type || "기일"}${c.court || h.result ? ` (${[c.court, h.result].filter(Boolean).join(" ")})` : ""}`,
           caseObj: c,
           caseId: c.id,
-          caseTitle: c.title,
           caseType: c.type,
-          caseNumber: c.caseNumber || "",
-          court: c.court || "",
-          dday: d,
+          hearing: h,
         });
       }
     }
+
+    for (const item of Object.values(officialSchedules || {})) {
+      if (!item || !item.id || !item.date || item.dismissed) continue;
+      const d = dday(item.date);
+      if (d === null || d < 0 || d > 14) continue;
+      out.push({
+        key: `o:${item.id}`,
+        kind: "official",
+        category: item.category || "공적 일정",
+        date: item.date,
+        time: item.time || "",
+        dday: d,
+        title: item.summary || item.category || "공적 일정",
+        sub: item.location || item.memo || "LBOX 공적 일정",
+        official: item,
+      });
+    }
+
+    for (const item of Object.values(consultations || {})) {
+      if (!item || !item.id || !item.date || item.dismissed) continue;
+      const d = dday(item.date);
+      if (d === null || d < 0 || d > 14) continue;
+      out.push({
+        key: `c:${item.id}`,
+        kind: "consult",
+        category: "상담",
+        date: item.date,
+        time: item.time || "",
+        dday: d,
+        title: item.summary || "상담 일정",
+        sub: item.location || item.memo || "수임 전 상담",
+        caseId: item.caseId || "",
+        consult: item,
+      });
+    }
+
     return out.sort((a, b) => {
       if (a.date !== b.date) return a.date.localeCompare(b.date);
       return String(a.time || "99:99").localeCompare(String(b.time || "99:99"));
     });
-  }, [activeCases]);
+  }, [activeCases, officialSchedules, consultations]);
+
+  const courtHearings = useMemo(
+    () => upcomingSchedules.filter((s) => s.kind === "hearing"),
+    [upcomingSchedules],
+  );
+  const officialItems = useMemo(
+    () => upcomingSchedules.filter((s) => s.kind === "official"),
+    [upcomingSchedules],
+  );
+  const consultItems = useMemo(
+    () => upcomingSchedules.filter((s) => s.kind === "consult"),
+    [upcomingSchedules],
+  );
+
+  const visibleSchedules = useMemo(() => {
+    if (scheduleFilter === "hearing") return courtHearings;
+    if (scheduleFilter === "official") return officialItems;
+    if (scheduleFilter === "consult") return consultItems;
+    return upcomingSchedules;
+  }, [scheduleFilter, upcomingSchedules, courtHearings, officialItems, consultItems]);
 
   const todayHearingsCount = useMemo(
-    () => upcomingHearings.filter((h) => h.dday === 0).length,
-    [upcomingHearings],
+    () => courtHearings.filter((h) => h.dday === 0).length,
+    [courtHearings],
   );
   const weekHearingsCount = useMemo(
-    () => upcomingHearings.filter((h) => h.dday <= 7).length,
-    [upcomingHearings],
+    () => courtHearings.filter((h) => h.dday <= 7).length,
+    [courtHearings],
+  );
+  const weekOfficialCount = useMemo(
+    () => officialItems.filter((h) => h.dday <= 7).length,
+    [officialItems],
   );
 
   // 미완료 할 일과 제출 대기 서면
@@ -223,8 +294,8 @@ export default function DashboardView({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <KpiCard
           value={todayHearingsCount}
-          label="오늘 기일"
-          sub={`7일 내 기일 ${weekHearingsCount}건`}
+          label="오늘 법원 기일"
+          sub={`7일 내 기일 ${weekHearingsCount}건 / 회의와 공적 ${weekOfficialCount}건`}
           onClick={() => onNavigate("calendar")}
         />
         <KpiCard
@@ -272,7 +343,7 @@ export default function DashboardView({
                 제출 대기 서면 <span className="ml-0.5 text-xs opacity-80">{pendingBriefs.length}</span>
               </button>
             </div>
-            <span className="text-[11px] text-slate-400">사건명 입력 시 자동 연결</span>
+            <span className="text-[11px] text-slate-400 hidden sm:inline">사건명 입력 시 자동 연결</span>
           </div>
 
           {todoTab === "todos" ? (
@@ -408,10 +479,10 @@ export default function DashboardView({
           )}
         </section>
 
-        {/* 우상단: 오늘과 이번 주 기일 */}
+        {/* 우상단: 오늘과 다가오는 일정 (기일 / 회의와 공적 일정 / 상담 구분) */}
         <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <h2 className="text-sm font-bold text-slate-900">오늘과 다가오는 기일 (14일)</h2>
+          <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+            <h2 className="text-sm font-bold text-slate-900">오늘과 다가오는 일정 (14일)</h2>
             <button
               type="button"
               onClick={() => onNavigate("calendar")}
@@ -421,44 +492,80 @@ export default function DashboardView({
             </button>
           </div>
 
-          {upcomingHearings.length === 0 ? (
+          {/* 일정 유형 필터 탭 */}
+          <div className="flex items-center gap-1.5 mb-3 flex-wrap">
+            {[
+              { key: "all", label: `전체 ${upcomingSchedules.length}`, activeCls: "bg-slate-900 text-white border-slate-900" },
+              { key: "hearing", label: `기일 ${courtHearings.length}`, activeCls: "bg-sky-700 text-white border-sky-700" },
+              { key: "official", label: `회의/공적 ${officialItems.length}`, activeCls: "bg-teal-700 text-white border-teal-700" },
+              { key: "consult", label: `상담 ${consultItems.length}`, activeCls: "bg-violet-700 text-white border-violet-700" },
+            ].map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setScheduleFilter(tab.key)}
+                className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition-colors ${
+                  scheduleFilter === tab.key
+                    ? tab.activeCls
+                    : "bg-white text-slate-500 border-slate-200 hover:border-slate-400"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {visibleSchedules.length === 0 ? (
             <div className="text-xs text-slate-400 py-10 text-center">
-              14일 안에 예정된 기일이 없습니다.
+              14일 안에 예정된 해당 일정이 없습니다.
             </div>
           ) : (
             <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto pr-1">
-              {upcomingHearings.slice(0, 10).map((h) => (
-                <div key={`${h.caseId}-${h.id}`} className="py-2.5 flex items-center justify-between gap-3">
+              {visibleSchedules.slice(0, 12).map((item) => (
+                <div key={item.key} className="py-2.5 flex items-center justify-between gap-3">
                   <button
                     type="button"
-                    onClick={() => onSelectCase(h.caseId, "overview")}
+                    onClick={() => {
+                      if (item.caseId) onSelectCase(item.caseId, "overview");
+                      else if (item.kind === "consult") onNavigate("journal");
+                      else onNavigate("calendar");
+                    }}
                     className="flex items-start gap-3 min-w-0 flex-1 text-left group"
                   >
-                    <div className="w-24 flex-shrink-0">
-                      <div className={`text-xs font-semibold tabular-nums ${h.dday === 0 ? "text-rose-600" : "text-slate-700"}`}>
-                        {h.dday === 0 ? "오늘" : formatDotDateWithDay(h.date).slice(5)}
+                    <div className="w-20 sm:w-24 flex-shrink-0">
+                      <div className={`text-xs font-semibold tabular-nums ${item.dday === 0 ? "text-rose-600" : "text-slate-700"}`}>
+                        {item.dday === 0 ? "오늘" : formatDotDateWithDay(item.date).slice(5)}
                       </div>
                       <div className="text-[11px] text-slate-400 tabular-nums">
-                        {h.time || "시간 미정"}
+                        {item.time || "시간 미정"}
                       </div>
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <TypeBadge type={h.caseType} />
+                        {item.kind === "hearing" ? (
+                          <TypeBadge type={item.caseType} />
+                        ) : item.kind === "official" ? (
+                          <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] border font-semibold bg-teal-50 text-teal-800 border-teal-200">
+                            {item.category}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] border font-semibold bg-violet-50 text-violet-700 border-violet-200">
+                            상담
+                          </span>
+                        )}
                         <span className="text-sm font-medium text-slate-800 group-hover:text-indigo-700 truncate">
-                          {h.caseTitle}
+                          {item.title}
                         </span>
                       </div>
                       <div className="text-xs text-slate-500 truncate mt-0.5">
-                        {h.type}
-                        {h.court || h.result ? ` (${[h.court, h.result].filter(Boolean).join(" ")})` : ""}
+                        {item.sub}
                       </div>
                     </div>
                   </button>
-                  {onOpenClientNotice && (
+                  {item.kind === "hearing" && onOpenClientNotice && item.caseObj && (
                     <button
                       type="button"
-                      onClick={() => onOpenClientNotice(h.caseObj, h)}
+                      onClick={() => onOpenClientNotice(item.caseObj, item.hearing)}
                       className="text-[11px] px-2.5 py-1 rounded-md border border-slate-200 hover:border-slate-400 text-slate-600 flex-shrink-0 transition-colors"
                       title="의뢰인 기일 안내 카톡/메일 초안"
                     >

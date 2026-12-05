@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { buildMonthCalendar, buildMonthScheduleCsv, buildMonthReportHtml } from "../calendarExport";
-import { getWeekdayKo } from "../deadlineRules";
+import { formatDotDateWithDay, getWeekdayKo } from "../deadlineRules";
+import { OFFICIAL_CATEGORIES } from "../officialSchedules";
 
 function downloadBlob(content, filename, mime) {
   const blob = new Blob([content], { type: mime });
@@ -14,17 +15,44 @@ function downloadBlob(content, filename, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function CalendarView({ cases = [], todayDateStr, onSelectCase }) {
+export default function CalendarView({
+  cases = [],
+  officialSchedules = {},
+  consultations = {},
+  todayDateStr,
+  onSelectCase,
+  onNavigateJournal,
+  onUpdateOfficial,
+  onDismissOfficial,
+}) {
   const initYear = Number(String(todayDateStr || "").slice(0, 4)) || new Date().getFullYear();
   const initMonth = Number(String(todayDateStr || "").slice(5, 7)) || (new Date().getMonth() + 1);
 
   const [year, setYear] = useState(initYear);
   const [month, setMonth] = useState(initMonth);
+  const [showHearings, setShowHearings] = useState(true);
+  const [showDeadlines, setShowDeadlines] = useState(true);
+  const [showOfficials, setShowOfficials] = useState(true);
+  const [showConsults, setShowConsults] = useState(true);
   const [includeTodos, setIncludeTodos] = useState(false);
 
+  // 회의/공적 일정 상세 편집 팝업 상태
+  const [selectedOfficial, setSelectedOfficial] = useState(null);
+  const [officialMemoDraft, setOfficialMemoDraft] = useState("");
+  const [officialCatDraft, setOfficialCatDraft] = useState("회의");
+
   const calendar = useMemo(
-    () => buildMonthCalendar(year, month, cases, todayDateStr, { includeTodos }),
-    [year, month, cases, todayDateStr, includeTodos],
+    () =>
+      buildMonthCalendar(year, month, cases, todayDateStr, {
+        includeHearings: showHearings,
+        includeDeadlines: showDeadlines,
+        includeOfficials: showOfficials,
+        includeConsults: showConsults,
+        includeTodos,
+        officialSchedules,
+        consultations,
+      }),
+    [year, month, cases, todayDateStr, showHearings, showDeadlines, showOfficials, showConsults, includeTodos, officialSchedules, consultations],
   );
 
   const moveMonth = (delta) => {
@@ -38,18 +66,20 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
     setMonth(initMonth);
   };
 
+  const extraExport = { officialSchedules, consultations };
+
   const exportCsv = () => {
-    const csv = buildMonthScheduleCsv(year, month, cases, todayDateStr);
+    const csv = buildMonthScheduleCsv(year, month, cases, todayDateStr, extraExport);
     downloadBlob(csv, `사건일정_${year}년_${String(month).padStart(2, "0")}월.csv`, "text/csv;charset=utf-8");
   };
 
   const exportWord = () => {
-    const html = buildMonthReportHtml(year, month, cases, todayDateStr);
+    const html = buildMonthReportHtml(year, month, cases, todayDateStr, extraExport);
     downloadBlob(html, `사건일정_${year}년_${String(month).padStart(2, "0")}월.doc`, "application/msword;charset=utf-8");
   };
 
   const printReport = () => {
-    const html = buildMonthReportHtml(year, month, cases, todayDateStr);
+    const html = buildMonthReportHtml(year, month, cases, todayDateStr, extraExport);
     const win = window.open("", "_blank");
     if (!win) return;
     win.document.open();
@@ -58,7 +88,53 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
     setTimeout(() => win.print(), 200);
   };
 
+  const handleEventClick = (ev) => {
+    if (ev.caseId) {
+      onSelectCase(ev.caseId, ev.tab || "overview");
+      return;
+    }
+    if (ev.kind === "official" && ev.raw) {
+      setSelectedOfficial(ev.raw);
+      setOfficialMemoDraft(ev.raw.memo || "");
+      setOfficialCatDraft(ev.raw.category || "회의");
+      return;
+    }
+    if (ev.kind === "consult" && onNavigateJournal) {
+      onNavigateJournal();
+    }
+  };
+
+  const saveOfficialModal = async () => {
+    if (!selectedOfficial || !onUpdateOfficial) {
+      setSelectedOfficial(null);
+      return;
+    }
+    await onUpdateOfficial(selectedOfficial.id, {
+      category: officialCatDraft,
+      memo: officialMemoDraft,
+    });
+    setSelectedOfficial(null);
+  };
+
+  const dismissOfficialModal = async () => {
+    if (!selectedOfficial || !onDismissOfficial) return;
+    if (!window.confirm(`"${selectedOfficial.summary}" 일정을 캘린더에서 숨길까요?`)) return;
+    await onDismissOfficial(selectedOfficial.id);
+    setSelectedOfficial(null);
+  };
+
   const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+
+  const eventTone = (kind) =>
+    kind === "deadline"
+      ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200/70"
+      : kind === "hearing"
+        ? "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200/70"
+        : kind === "official"
+          ? "bg-teal-50 hover:bg-teal-100 text-teal-800 border-teal-200/80"
+          : kind === "consult"
+            ? "bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-200/80"
+            : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200/70";
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
@@ -79,15 +155,6 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
               ›
             </button>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer ml-1">
-            <input
-              type="checkbox"
-              checked={includeTodos}
-              onChange={(e) => setIncludeTodos(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            <span>할 일 마감일도 보기</span>
-          </label>
         </div>
 
         {/* 리포트 내려받기 */}
@@ -117,20 +184,54 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
         </div>
       </div>
 
-      {/* 범례 */}
-      <div className="flex items-center gap-2 text-xs">
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/80 font-medium">
+      {/* 구분별 토글 필터 범례 (눌러서 켜고 끄기 가능) */}
+      <div className="flex items-center gap-1.5 flex-wrap text-xs">
+        <button
+          type="button"
+          onClick={() => setShowHearings((v) => !v)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-medium transition-opacity ${
+            showHearings ? "bg-sky-50 text-sky-800 border-sky-200" : "bg-white text-slate-400 border-slate-200 opacity-60 line-through"
+          }`}
+        >
           기일
-        </span>
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200/80 font-medium">
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowDeadlines((v) => !v)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-medium transition-opacity ${
+            showDeadlines ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-white text-slate-400 border-slate-200 opacity-60 line-through"
+          }`}
+        >
           ⚑ 기한 마감
-        </span>
-        {includeTodos && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 font-medium">
-            할 일
-          </span>
-        )}
-        <span className="text-slate-400 ml-auto">일정을 누르면 해당 사건으로 이동합니다</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowOfficials((v) => !v)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-medium transition-opacity ${
+            showOfficials ? "bg-teal-50 text-teal-800 border-teal-200" : "bg-white text-slate-400 border-slate-200 opacity-60 line-through"
+          }`}
+        >
+          회의/공적 일정
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowConsults((v) => !v)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-medium transition-opacity ${
+            showConsults ? "bg-violet-50 text-violet-800 border-violet-200" : "bg-white text-slate-400 border-slate-200 opacity-60 line-through"
+          }`}
+        >
+          상담/미팅
+        </button>
+        <button
+          type="button"
+          onClick={() => setIncludeTodos((v) => !v)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-medium transition-opacity ${
+            includeTodos ? "bg-amber-50 text-amber-800 border-amber-200" : "bg-white text-slate-400 border-slate-200"
+          }`}
+        >
+          할 일 마감
+        </button>
+        <span className="text-slate-400 ml-auto hidden sm:inline">항목을 눌러 켜고 끌 수 있습니다</span>
       </div>
 
       {/* 데스크톱 월간 달력 그리드 */}
@@ -181,27 +282,21 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
                 </div>
 
                 <div className="space-y-1">
-                  {cell.events.map((ev) => {
-                    const cls =
-                      ev.kind === "deadline"
-                        ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200/70"
-                        : ev.kind === "hearing"
-                          ? "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200/70"
-                          : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200/70";
-                    return (
-                      <button
-                        key={ev.id}
-                        type="button"
-                        onClick={() => onSelectCase(ev.caseId, ev.tab)}
-                        title={`${ev.caseTitle} (${ev.label}${ev.place ? ` / ${ev.place}` : ""})`}
-                        className={`w-full text-left text-[11px] leading-tight px-1.5 py-1 rounded border truncate transition-colors ${cls}`}
-                      >
-                        {ev.kind === "deadline" && <span className="mr-0.5">⚑</span>}
-                        {ev.display}
-                        {ev.unconfirmed && <span className="ml-0.5 font-bold">⚠</span>}
-                      </button>
-                    );
-                  })}
+                  {cell.events.map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => handleEventClick(ev)}
+                      title={`${ev.category || ""} ${ev.caseTitle || ev.label}${ev.place ? ` (${ev.place})` : ""}`}
+                      className={`w-full text-left text-[11px] leading-tight px-1.5 py-1 rounded border truncate transition-colors ${eventTone(ev.kind)}`}
+                    >
+                      {ev.kind === "deadline" && <span className="mr-0.5">⚑</span>}
+                      {ev.kind === "official" && <span className="font-semibold mr-1">[{ev.category}]</span>}
+                      {ev.kind === "consult" && <span className="font-semibold mr-1">[상담]</span>}
+                      {ev.display}
+                      {ev.unconfirmed && <span className="ml-0.5 font-bold">⚠</span>}
+                    </button>
+                  ))}
                 </div>
               </div>
             );
@@ -220,31 +315,106 @@ export default function CalendarView({ cases = [], todayDateStr, onSelectCase })
             <button
               key={ev.id}
               type="button"
-              onClick={() => onSelectCase(ev.caseId, ev.tab)}
+              onClick={() => handleEventClick(ev)}
               className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50"
             >
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-slate-700 tabular-nums">
                   {ev.date.slice(5).replace("-", ".")}({getWeekdayKo(ev.date)}) {ev.time}
                 </div>
-                <div className="text-sm font-semibold text-slate-900 truncate mt-0.5">{ev.caseTitle}</div>
-                <div className="text-xs text-slate-500 truncate">{ev.label} {ev.place}</div>
+                <div className="text-sm font-semibold text-slate-900 truncate mt-0.5">
+                  {ev.caseTitle || ev.label}
+                </div>
+                <div className="text-xs text-slate-500 truncate">
+                  {ev.kind === "official" || ev.kind === "consult"
+                    ? (ev.place || ev.memo || "")
+                    : `${ev.label}${ev.place ? ` (${ev.place})` : ""}`}
+                </div>
               </div>
               <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded flex-shrink-0 ${
-                  ev.kind === "deadline"
-                    ? "bg-rose-50 text-rose-700"
-                    : ev.kind === "hearing"
-                      ? "bg-sky-50 text-sky-800"
-                      : "bg-amber-50 text-amber-800"
-                }`}
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded flex-shrink-0 border ${eventTone(ev.kind)}`}
               >
-                {ev.kind === "deadline" ? "기한" : ev.kind === "hearing" ? "기일" : "할 일"}
+                {ev.category || (ev.kind === "deadline" ? "기한" : "기일")}
               </span>
             </button>
           ))
         )}
       </div>
+
+      {/* 회의/공적 일정 상세 및 분류 변경 모달 */}
+      {selectedOfficial && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4"
+          onClick={() => setSelectedOfficial(null)}
+        >
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-bold text-slate-900">{selectedOfficial.summary}</div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {formatDotDateWithDay(selectedOfficial.date)} {selectedOfficial.time || ""}
+                  {selectedOfficial.location ? ` / ${selectedOfficial.location}` : ""}
+                </div>
+              </div>
+              <button type="button" onClick={() => setSelectedOfficial(null)} className="text-slate-400 hover:text-slate-700 text-lg px-1">
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-600 mb-1.5">일정 분류</div>
+                <div className="flex gap-2">
+                  {OFFICIAL_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setOfficialCatDraft(cat)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        officialCatDraft === cat
+                          ? "bg-teal-700 text-white border-teal-700"
+                          : "bg-white text-slate-600 border-slate-200 hover:border-slate-400"
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-slate-600 mb-1">메모</div>
+                <textarea
+                  className="input min-h-[84px]"
+                  placeholder="회의 안건, 참석자, 준비사항 메모"
+                  value={officialMemoDraft}
+                  onChange={(e) => setOfficialMemoDraft(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
+              {onDismissOfficial ? (
+                <button
+                  type="button"
+                  onClick={dismissOfficialModal}
+                  className="text-xs text-rose-500 hover:text-rose-700"
+                >
+                  일정 숨기기
+                </button>
+              ) : <span />}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setSelectedOfficial(null)} className="btn-ghost text-xs">취소</button>
+                <button
+                  type="button"
+                  onClick={saveOfficialModal}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white"
+                  style={{ background: "#182B49" }}
+                >
+                  저장
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

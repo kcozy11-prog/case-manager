@@ -20,7 +20,8 @@ import AiParseModal from "./components/AiParseModal";
 import ClaudeInboxModal from "./components/ClaudeInboxModal";
 import { isDeadlineUnconfirmed } from "./deadlineRules";
 import { buildFinanceSummary } from "./financeUtils";
-import { buildDemoCases } from "./demoData";
+import { buildDemoCases, buildDemoSchedules } from "./demoData";
+import { officialFromEvent, officialPatch, isNonHearingEventType } from "./officialSchedules";
 import { planBatch, planCaseCreates, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildAllBindingsExport, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
 import { resolveClaudeGuard, claudeLedgerEntries } from "./claudeGuard";
 import CaseFormModal from "./components/CaseFormModal";
@@ -274,8 +275,10 @@ export default function App() {
   const [journalServerSeen, setJournalServerSeen] = useState(false);
   const journalEntriesRef = useRef(journalEntries);
   journalEntriesRef.current = journalEntries;
-  // 수임 전 상담 일정(meta/consultations) — 업무일지 「오늘 일정·상담」 칸
-  const [consultations, setConsultations] = useState({});
+  // 수임 전 상담 일정(meta/consultations) — 업무일지, 대시보드, 캘린더
+  const [consultations, setConsultations] = useState(() => (demoMode ? buildDemoSchedules().consultations : {}));
+  // LBOX 회의와 기타 공적 일정(meta/officialSchedules) — 기일과 분리해 대시보드, 캘린더, 업무일지에 표시
+  const [officialSchedules, setOfficialSchedules] = useState(() => (demoMode ? buildDemoSchedules().officialSchedules : {}));
   // 내보내기 기록(meta/exports) — 마지막 백업 날짜 표시용
   const [exportItems, setExportItems] = useState([]);
   const [backupNoticeHiddenOn, setBackupNoticeHiddenOn] = useState(() => {
@@ -512,12 +515,13 @@ export default function App() {
     }
   }, [activeView, confirmLeaveJournal, caseListMode]);
 
-  // 가장 가까운 예정 기일 계산
+  // 가장 가까운 예정 기일 계산 (회의와 기타 공적 일정 제외)
   const nextHearing = useMemo(() => {
     let best = null;
     for (const c of cases) {
       if (c.status === "종결") continue;
       for (const h of (c.hearings || [])) {
+        if (isNonHearingEventType(h)) continue;
         const d = dday(h.date);
         if (d === null || d < 0) continue;
         if (!best || d < best.dday) {
@@ -1092,11 +1096,19 @@ export default function App() {
         const snap = await getDoc(doc(db, "users", user.uid, "meta", "consultations"));
         consultItems = snap.exists() ? (snap.data().items || {}) : {};
       } catch (e) { console.warn("상담 일정 목록 로드 실패", e); }
+      // 이미 「회의/공적 일정」으로 둔 일정 (법원 기일과 섞이지 않게 분리)
+      let officialItems = null;
+      try {
+        const snap = await getDoc(doc(db, "users", user.uid, "meta", "officialSchedules"));
+        officialItems = snap.exists() ? (snap.data().items || {}) : {};
+      } catch (e) { console.warn("공적 일정 목록 로드 실패", e); }
 
       // 동기화가 계산에 쓴 판본(base)을 함께 넘겨, 동기화로 바뀐 부분만 서버 최신 문서에 얹는다.
       // (저장은 대기열이 사건별로 순서대로 보내므로 여기서 기다리지 않는다)
-      const { updates, newHearingCount, newCaseCount, skippedCount, unmatchedEvents, consultEvents } = syncEventsWithCases(data.items, cases, {
-        ignoredEventIds, consultEventIds: new Set(Object.keys(consultItems || {})),
+      const { updates, newHearingCount, newCaseCount, skippedCount, unmatchedEvents, consultEvents, officialEvents } = syncEventsWithCases(data.items, cases, {
+        ignoredEventIds,
+        consultEventIds: new Set(Object.keys(consultItems || {})),
+        officialEventIds: new Set(Object.keys(officialItems || {})),
       });
       // 상담 일정 저장: 일정 칸만 고치고 메모·연결 사건은 그대로 둔다. 목록을 읽지 못했으면 덮어쓰지 않도록 건너뛴다.
       if (consultItems && consultEvents?.length) {
@@ -1104,6 +1116,14 @@ export default function App() {
         if (Object.keys(patch).length) {
           setDoc(doc(db, "users", user.uid, "meta", "consultations"), { items: patch, updatedAt: new Date().toISOString() }, { merge: true })
             .catch((e) => console.warn("상담 일정 저장 실패", e));
+        }
+      }
+      // 회의/공적 일정 저장: 일정 칸만 갱신하고 메모와 사용자가 지정한 분류는 보존한다.
+      if (officialItems && officialEvents?.length) {
+        const patch = officialPatch(officialItems, officialEvents);
+        if (Object.keys(patch).length) {
+          setDoc(doc(db, "users", user.uid, "meta", "officialSchedules"), { items: patch, updatedAt: new Date().toISOString() }, { merge: true })
+            .catch((e) => console.warn("공적 일정 저장 실패", e));
         }
       }
       const baseById = new Map(cases.map(c => [c.id, c]));
@@ -1120,7 +1140,16 @@ export default function App() {
         setUnmatchedCalendarEvents(unmatchedEvents);
       }
 
-      setCalResult({ hearings: newHearingCount || 0, newCases: newCaseCount || 0, memos: workResult.newMemoCount || 0, total: data.items.length, skipped: skippedCount || 0, manual: unmatchedEvents?.length || 0, consults: consultEvents?.length || 0 });
+      setCalResult({
+        hearings: newHearingCount || 0,
+        newCases: newCaseCount || 0,
+        memos: workResult.newMemoCount || 0,
+        total: data.items.length,
+        skipped: skippedCount || 0,
+        manual: unmatchedEvents?.length || 0,
+        consults: consultEvents?.length || 0,
+        officials: officialEvents?.length || 0,
+      });
       setTimeout(() => setCalResult(null), 4000);
     } catch (e) {
       setCalResult({ error: e.message });
@@ -1146,11 +1175,48 @@ export default function App() {
 
   // ── 수임 전 상담 일정 (meta/consultations) ─────────────────────────────────
   useEffect(() => {
-    if (demoMode || !user) { setConsultations({}); return undefined; }
+    if (demoMode) return undefined;
+    if (!user) { setConsultations({}); return undefined; }
     return onSnapshot(doc(db, "users", user.uid, "meta", "consultations"),
       (snap) => setConsultations(snap.exists() ? (snap.data().items || {}) : {}),
       (e) => console.warn("상담 일정 구독 오류", e));
   }, [user, demoMode]);
+
+  // ── LBOX 회의와 기타 공적 일정 (meta/officialSchedules) ───────────────────
+  useEffect(() => {
+    if (demoMode) return undefined;
+    if (!user) { setOfficialSchedules({}); return undefined; }
+    return onSnapshot(doc(db, "users", user.uid, "meta", "officialSchedules"),
+      (snap) => setOfficialSchedules(snap.exists() ? (snap.data().items || {}) : {}),
+      (e) => console.warn("공적 일정 구독 오류", e));
+  }, [user, demoMode]);
+
+  const markCalendarEventAsOfficial = useCallback(async (calendarItem, category = "공적 일정") => {
+    const rec = officialFromEvent(calendarItem?.event || calendarItem, category);
+    if (!rec) throw new Error("일정 id가 없어 공적 일정으로 둘 수 없습니다.");
+    if (demoMode) {
+      setOfficialSchedules((prev) => ({ ...prev, [rec.id]: { ...rec, source: "manual" } }));
+      return;
+    }
+    if (!user) throw new Error("로그인이 필요합니다.");
+    const patch = officialPatch(officialSchedules, [rec], { source: "manual" });
+    if (!Object.keys(patch).length) return;
+    await setDoc(doc(db, "users", user.uid, "meta", "officialSchedules"), { items: patch, updatedAt: new Date().toISOString() }, { merge: true });
+  }, [user, demoMode, officialSchedules]);
+
+  const updateOfficialFields = useCallback(async (id, fields) => {
+    if (!id) return;
+    if (demoMode) {
+      setOfficialSchedules((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...fields } } : prev));
+      return;
+    }
+    if (!user) throw new Error("로그인이 필요합니다.");
+    const args = Object.entries(fields).flatMap(([k, v]) => [new FieldPath("items", id, k), v]);
+    await updateDoc(doc(db, "users", user.uid, "meta", "officialSchedules"), ...args,
+      new FieldPath("items", id, "updatedAt"), new Date().toISOString());
+  }, [user, demoMode]);
+
+  const dismissOfficialSchedule = useCallback((id) => updateOfficialFields(id, { dismissed: true }), [updateOfficialFields]);
 
   // 수동 확인 창 「상담(사건 없음)으로 두기」: 일정으로 남기고 다음 동기화부터 수동 확인 창에 올리지 않는다
   const markCalendarEventAsConsult = useCallback(async (calendarItem) => {
@@ -2021,7 +2087,7 @@ export default function App() {
           )}
           {calResult && (
             <div className={`text-xs px-4 py-1.5 text-center font-medium flex-shrink-0 ${calResult.error ? "bg-red-500 text-white" : "bg-emerald-600 text-white"}`}>
-              {calResult.error || `LBOX ${calResult.total}건 동기화 완료 (기일 ${calResult.hearings}건${calResult.newCases ? `, 신규사건 ${calResult.newCases}건` : ""}${calResult.memos ? `, 업무메모 ${calResult.memos}건` : ""}${calResult.consults ? `, 상담 ${calResult.consults}건` : ""}${calResult.manual ? `, 수동확인 ${calResult.manual}건` : ""})`}
+              {calResult.error || `LBOX ${calResult.total}건 동기화 완료 (기일 ${calResult.hearings}건${calResult.officials ? `, 회의와 공적 일정 ${calResult.officials}건` : ""}${calResult.consults ? `, 상담 ${calResult.consults}건` : ""}${calResult.newCases ? `, 신규사건 ${calResult.newCases}건` : ""}${calResult.memos ? `, 업무메모 ${calResult.memos}건` : ""}${calResult.manual ? `, 수동확인 ${calResult.manual}건` : ""})`}
             </div>
           )}
           {taskResult && (
@@ -2038,6 +2104,8 @@ export default function App() {
                   cases={cases}
                   standaloneTodos={standaloneTodos}
                   journalTasks={journalTasks}
+                  officialSchedules={officialSchedules}
+                  consultations={consultations}
                   todayDateStr={todayStr}
                   userName={user?.displayName || "김명진 변호사"}
                   onSelectCase={openCase}
@@ -2204,7 +2272,16 @@ export default function App() {
 
             {activeView === "calendar" && (
               <div className="flex-1 overflow-y-auto">
-                <CalendarView cases={cases} todayDateStr={todayStr} onSelectCase={openCase} />
+                <CalendarView
+                  cases={cases}
+                  officialSchedules={officialSchedules}
+                  consultations={consultations}
+                  todayDateStr={todayStr}
+                  onSelectCase={openCase}
+                  onNavigateJournal={() => navigateView("journal")}
+                  onUpdateOfficial={updateOfficialFields}
+                  onDismissOfficial={dismissOfficialSchedule}
+                />
               </div>
             )}
 
@@ -2233,6 +2310,7 @@ export default function App() {
                     onUpdateCase={saveCaseFromJournal}
                     onDirtyChange={onJournalDirtyChange}
                     consultations={consultations}
+                    officialSchedules={officialSchedules}
                     onSaveConsultMemo={saveConsultMemo}
                     onCreateCaseFromConsult={createCaseFromConsult}
                   />
@@ -2355,6 +2433,7 @@ export default function App() {
           onAddToCase={addUnmatchedCalendarEventToCase}
           onIgnore={ignoreUnmatchedCalendarEvent}
           onMarkConsult={markCalendarEventAsConsult}
+          onMarkOfficial={markCalendarEventAsOfficial}
           onClose={() => setUnmatchedCalendarEvents(null)}
         />
       )}

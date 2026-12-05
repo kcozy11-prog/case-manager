@@ -20,6 +20,7 @@ import JournalMigratePanel from "./JournalMigratePanel";
 import DelegatedPanel from "./DelegatedPanel";
 import ConsultPanel from "./ConsultPanel";
 import { consultsForDate } from "../../consultations";
+import { officialsForDate, isNonHearingEventType } from "../../officialSchedules";
 import { frequentAssignees, addDaysToKey } from "../../journalView";
 import { workTimelineEntry, workClientRequestMemo, countUnrecordedWork } from "../../journalWork";
 import { upsertTimelineEntry, upsertCaseMemo } from "../../caseLink";
@@ -187,7 +188,7 @@ function JournalConflictDialog({ conflicts, onResolve, onCancel }) {
 
 export default function JournalApp({
   user, cases = [], onPushTask = null, onUpdateCase = null, onDirtyChange = null,
-  consultations = {}, onSaveConsultMemo = null, onCreateCaseFromConsult = null,
+  consultations = {}, officialSchedules = {}, onSaveConsultMemo = null, onCreateCaseFromConsult = null,
 }) {
   const [entries, setEntries] = useState({});
   const [view, setView] = useState("write"); // write | list | search | learned | migrate
@@ -601,15 +602,35 @@ export default function JournalApp({
 
   const assigneeOptions = useMemo(() => frequentAssignees(entries), [entries]);
 
-  // 「오늘 일정·상담」: 그 날짜의 사건 기일(보기만) + 수임 전 상담 일정
+  // 「오늘 일정·상담」: 그 날짜의 사건 기일(보기만) + 회의/공적 일정 + 수임 전 상담 일정
   const dayConsults = useMemo(() => consultsForDate(consultations, currentDate), [consultations, currentDate]);
-  const dayHearings = useMemo(() => {
-    const out = [];
+  const { dayHearings, dayOfficials } = useMemo(() => {
+    const hearingsOut = [];
+    const officialsOut = [...officialsForDate(officialSchedules, currentDate)];
     (cases || []).forEach((c) => (c?.hearings || []).forEach((h, i) => {
-      if (h && h.date === currentDate) out.push({ key: `${c.id}-${h.id ?? i}`, caseTitle: c.title || "", time: h.time || "", type: h.type || "기일", result: h.result || "" });
+      if (!h || h.date !== currentDate) return;
+      if (isNonHearingEventType(h)) {
+        officialsOut.push({
+          id: `case-${c.id}-${h.id ?? i}`,
+          time: h.time || "",
+          category: h.type || "공적 일정",
+          summary: `${c.title || ""}${h.summary ? ` / ${h.summary}` : h.type ? ` / ${h.type}` : ""}`,
+          location: h.result || "",
+        });
+      } else {
+        hearingsOut.push({
+          key: `${c.id}-${h.id ?? i}`,
+          caseTitle: c.title || "",
+          time: h.time || "",
+          type: h.type || "기일",
+          result: h.result || "",
+        });
+      }
     }));
-    return out.sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99"));
-  }, [cases, currentDate]);
+    hearingsOut.sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99"));
+    officialsOut.sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99") || String(a.summary || "").localeCompare(String(b.summary || ""), "ko"));
+    return { dayHearings: hearingsOut, dayOfficials: officialsOut };
+  }, [cases, officialSchedules, currentDate]);
 
   const dailyCheckItems = useMemo(() => {
     const items = [];
@@ -759,9 +780,9 @@ export default function JournalApp({
               onChange={handleDelegatedChange} onReschedule={handleDelegatedReschedule}
               onPushItem={onPushTask ? handlePushItem : null} field="delegatedItems" />
 
-            <Section key={`schedule-${currentDate}`} title="오늘 일정·상담" count={dayHearings.length + dayConsults.length}
-              hint="기일은 보기만 · 상담 메모는 「메모 저장」으로 바로 저장">
-              <ConsultPanel hearings={dayHearings} consults={dayConsults}
+            <Section key={`schedule-${currentDate}`} title="오늘 일정과 상담" count={dayHearings.length + dayOfficials.length + dayConsults.length}
+              hint="기일과 회의/공적 일정은 보기만, 상담 메모는 바로 저장">
+              <ConsultPanel hearings={dayHearings} officials={dayOfficials} consults={dayConsults}
                 onSaveMemo={onSaveConsultMemo} onCreateCase={onCreateCaseFromConsult} />
             </Section>
 

@@ -2,6 +2,7 @@ import { dday, fmtDate, TYPES } from "../utils";
 import { CASE_SORT_OPTIONS, getCaseNextDeadline } from "../caseList";
 import { isDeadlineUnconfirmed, formatDotDateWithDay } from "../deadlineRules";
 import { buildCasesTableCsv } from "../calendarExport";
+import { isNonHearingEventType } from "../officialSchedules";
 import { TypeBadge } from "./Badges";
 
 function downloadTextFile(content, filename, mime = "text/csv;charset=utf-8") {
@@ -196,7 +197,7 @@ export default function CaseListView({
         ) : (
           filtered.map((c) => {
             const nextHearing = (c.hearings || [])
-              .filter((h) => h && dday(h.date) >= 0)
+              .filter((h) => h && !isNonHearingEventType(h) && dday(h.date) >= 0)
               .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
             const nextDeadline = getCaseNextDeadline(c);
             const dlDday = nextDeadline ? dday(nextDeadline.date) : null;
@@ -326,7 +327,7 @@ export default function CaseListView({
             ) : (
               filtered.map((c) => {
                 const nextHearing = (c.hearings || [])
-                  .filter((h) => h && dday(h.date) >= 0)
+                  .filter((h) => h && !isNonHearingEventType(h) && dday(h.date) >= 0)
                   .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
                 const nextDeadline = getCaseNextDeadline(c);
                 const dlDday = nextDeadline ? dday(nextDeadline.date) : null;

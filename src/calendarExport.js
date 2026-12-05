@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { getKoreanHolidayName, getWeekdayKo, isDeadlineUnconfirmed } from "./deadlineRules.js";
+import { isNonHearingEventType } from "./officialSchedules.js";
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -14,8 +15,23 @@ function isoDate(y, m, d) {
 
 /**
  * 지정한 연/월(1~12)의 캘린더 셀(42칸 또는 35칸)과 이벤트 목록을 구성한다.
+ * - 기일(hearing), 불변기간(deadline), LBOX 회의/공적 일정(official), 상담(consult), 할 일(todo)을 명확히 구분한다.
  */
-export function buildMonthCalendar(year, month, cases = [], todayStr = "", { includeTodos = false } = {}) {
+export function buildMonthCalendar(
+  year,
+  month,
+  cases = [],
+  todayStr = "",
+  {
+    includeTodos = false,
+    includeHearings = true,
+    includeDeadlines = true,
+    includeOfficials = true,
+    includeConsults = true,
+    officialSchedules = {},
+    consultations = {},
+  } = {},
+) {
   const firstDay = new Date(Date.UTC(year, month - 1, 1));
   const startDow = firstDay.getUTCDay(); // 0=일
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -33,37 +49,44 @@ export function buildMonthCalendar(year, month, cases = [], todayStr = "", { inc
     const shortName = c.client || c.title || "";
     for (const h of c.hearings || []) {
       if (!h || !h.date) continue;
+      const isOff = isNonHearingEventType(h);
+      if (isOff && !includeOfficials) continue;
+      if (!isOff && !includeHearings) continue;
       pushEvent(h.date, {
         id: `h:${c.id}:${h.id}`,
-        kind: "hearing",
+        kind: isOff ? "official" : "hearing",
+        category: isOff ? (h.type || "공적 일정") : "기일",
         date: h.date,
         time: h.time || "",
         caseId: c.id,
         caseTitle: c.title,
         caseNumber: c.caseNumber || "",
         client: c.client || "",
-        label: h.type || "기일",
+        label: h.summary || h.type || (isOff ? "공적 일정" : "기일"),
         place: h.result || "",
-        display: `${h.time ? `${h.time} ` : ""}${shortName}`,
+        display: `${h.time ? `${h.time} ` : ""}${isOff ? (h.summary || `${shortName} ${h.type || ""}`.trim()) : shortName}`,
         tab: "overview",
       });
     }
-    for (const m of c.memos || []) {
-      if (!m || m.category !== "불변기간" || m.checked || !m.date) continue;
-      pushEvent(m.date, {
-        id: `d:${c.id}:${m.id}`,
-        kind: "deadline",
-        date: m.date,
-        time: "",
-        caseId: c.id,
-        caseTitle: c.title,
-        caseNumber: c.caseNumber || "",
-        client: c.client || "",
-        label: m.title || "불변기간",
-        unconfirmed: isDeadlineUnconfirmed(m),
-        display: `${shortName} ${m.title || "기한"}`.trim(),
-        tab: "overview",
-      });
+    if (includeDeadlines) {
+      for (const m of c.memos || []) {
+        if (!m || m.category !== "불변기간" || m.checked || !m.date) continue;
+        pushEvent(m.date, {
+          id: `d:${c.id}:${m.id}`,
+          kind: "deadline",
+          category: "불변기간",
+          date: m.date,
+          time: "",
+          caseId: c.id,
+          caseTitle: c.title,
+          caseNumber: c.caseNumber || "",
+          client: c.client || "",
+          label: m.title || "불변기간",
+          unconfirmed: isDeadlineUnconfirmed(m),
+          display: `${shortName} ${m.title || "기한"}`.trim(),
+          tab: "overview",
+        });
+      }
     }
     if (includeTodos) {
       for (const t of c.todos || []) {
@@ -71,6 +94,7 @@ export function buildMonthCalendar(year, month, cases = [], todayStr = "", { inc
         pushEvent(t.dueDate, {
           id: `t:${c.id}:${t.id}`,
           kind: "todo",
+          category: "할 일",
           date: t.dueDate,
           time: "",
           caseId: c.id,
@@ -85,9 +109,59 @@ export function buildMonthCalendar(year, month, cases = [], todayStr = "", { inc
     }
   }
 
+  // LBOX 회의와 기타 공적 일정
+  if (includeOfficials) {
+    for (const item of Object.values(officialSchedules || {})) {
+      if (!item || !item.id || !item.date || item.dismissed) continue;
+      pushEvent(item.date, {
+        id: `o:${item.id}`,
+        officialId: item.id,
+        kind: "official",
+        category: item.category || "공적 일정",
+        date: item.date,
+        time: item.time || "",
+        caseId: "",
+        caseTitle: item.summary || "",
+        caseNumber: "",
+        client: "",
+        label: item.summary || item.category || "공적 일정",
+        place: item.location || "",
+        memo: item.memo || "",
+        raw: item,
+        display: `${item.time ? `${item.time} ` : ""}${item.summary || item.category || "공적 일정"}`,
+        tab: "",
+      });
+    }
+  }
+
+  // LBOX 수임 전 상담과 미팅 일정
+  if (includeConsults) {
+    for (const item of Object.values(consultations || {})) {
+      if (!item || !item.id || !item.date || item.dismissed) continue;
+      pushEvent(item.date, {
+        id: `c:${item.id}`,
+        consultId: item.id,
+        kind: "consult",
+        category: "상담",
+        date: item.date,
+        time: item.time || "",
+        caseId: item.caseId || "",
+        caseTitle: item.summary || "",
+        caseNumber: "",
+        client: "",
+        label: item.summary || "상담",
+        place: item.location || "",
+        memo: item.memo || "",
+        raw: item,
+        display: `${item.time ? `${item.time} ` : ""}${item.summary || "상담"}`,
+        tab: item.caseId ? "overview" : "journal",
+      });
+    }
+  }
+
   for (const arr of eventsByDate.values()) {
     arr.sort((a, b) => {
-      const order = { deadline: 0, hearing: 1, todo: 2 };
+      const order = { deadline: 0, hearing: 1, official: 2, consult: 3, todo: 4 };
       if (order[a.kind] !== order[b.kind]) return order[a.kind] - order[b.kind];
       return String(a.time || "99:99").localeCompare(String(b.time || "99:99"));
     });
@@ -130,13 +204,13 @@ export function toCsvString(rows) {
   return "\uFEFF" + rows.map((row) => row.map(csvEscape).join(",")).join("\r\n");
 }
 
-export function buildMonthScheduleCsv(year, month, cases = [], todayStr = "") {
-  const { monthEvents } = buildMonthCalendar(year, month, cases, todayStr, { includeTodos: false });
-  const header = ["날짜", "요일", "구분", "시간", "의뢰인", "사건번호", "사건명", "내용", "장소/비고"];
+export function buildMonthScheduleCsv(year, month, cases = [], todayStr = "", extra = {}) {
+  const { monthEvents } = buildMonthCalendar(year, month, cases, todayStr, { includeTodos: false, ...extra });
+  const header = ["날짜", "요일", "구분", "시간", "의뢰인", "사건번호", "사건명/일정", "내용", "장소/비고"];
   const rows = monthEvents.map((ev) => [
     ev.date,
     getWeekdayKo(ev.date),
-    ev.kind === "deadline" ? "불변기간" : "기일",
+    ev.category || (ev.kind === "deadline" ? "불변기간" : ev.kind === "official" ? "공적 일정" : ev.kind === "consult" ? "상담" : "기일"),
     ev.time || "",
     ev.client || "",
     ev.caseNumber || "",
@@ -193,18 +267,29 @@ function escapeHtml(s) {
  * 인쇄 및 워드(.doc)로 바로 열 수 있는 깔끔한 흰 바탕 월간 일정 리포트 HTML
  * (컬러셀과 음영 박스 없이 얇은 선과 명암 대비만 사용)
  */
-export function buildMonthReportHtml(year, month, cases = [], todayStr = "") {
-  const { cells, monthEvents } = buildMonthCalendar(year, month, cases, todayStr, { includeTodos: false });
+export function buildMonthReportHtml(year, month, cases = [], todayStr = "", extra = {}) {
+  const { cells, monthEvents } = buildMonthCalendar(year, month, cases, todayStr, { includeTodos: false, ...extra });
   const weeks = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
 
+  const kindColor = (kind) => (
+    kind === "deadline" ? "#B91C1C"
+    : kind === "official" ? "#0F766E"
+    : kind === "consult" ? "#6D28D9"
+    : "#1E3A8A"
+  );
+  const kindPrefix = (ev) => (
+    ev.kind === "deadline" ? "[기한] "
+    : ev.kind === "official" ? `[${ev.category || "공적"}] `
+    : ev.kind === "consult" ? "[상담] "
+    : ""
+  );
+
   const calendarRows = weeks.map((w) => `<tr>${w.map((cell) => {
     const dayColor = cell.dow === 0 || cell.holiday ? "#B91C1C" : cell.dow === 6 ? "#1D4ED8" : "#111827";
-    const items = cell.events.map((ev) => {
-      const color = ev.kind === "deadline" ? "#B91C1C" : "#1E3A8A";
-      const prefix = ev.kind === "deadline" ? "[기한] " : "";
-      return `<div style="font-size:10px;color:${color};margin-top:2px;line-height:1.3;">${escapeHtml(prefix + ev.display)}</div>`;
-    }).join("");
+    const items = cell.events.map((ev) => (
+      `<div style="font-size:10px;color:${kindColor(ev.kind)};margin-top:2px;line-height:1.3;">${escapeHtml(kindPrefix(ev) + ev.display)}</div>`
+    )).join("");
     return `<td style="vertical-align:top;height:74px;padding:4px 5px;border:1px solid #CBD5E1;opacity:${cell.inMonth ? "1" : "0.35"};">
       <div style="font-size:11px;font-weight:700;color:${dayColor};">${cell.day}${cell.holiday ? ` <span style="font-weight:400;font-size:9px;">${escapeHtml(cell.holiday)}</span>` : ""}</div>
       ${items}
@@ -212,10 +297,10 @@ export function buildMonthReportHtml(year, month, cases = [], todayStr = "") {
   }).join("")}</tr>`).join("");
 
   const listRows = monthEvents.length === 0
-    ? `<tr><td colspan="6" style="padding:12px;text-align:center;color:#64748B;border-bottom:1px solid #E2E8F0;">해당 월에 등록된 기일과 불변기간이 없습니다.</td></tr>`
+    ? `<tr><td colspan="6" style="padding:12px;text-align:center;color:#64748B;border-bottom:1px solid #E2E8F0;">해당 월에 등록된 일정이 없습니다.</td></tr>`
     : monthEvents.map((ev) => `<tr>
       <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;white-space:nowrap;">${escapeHtml(ev.date.replace(/-/g, "."))} (${getWeekdayKo(ev.date)})</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;font-weight:700;color:${ev.kind === "deadline" ? "#B91C1C" : "#1E3A8A"};">${ev.kind === "deadline" ? "불변기간" : "기일"}</td>
+      <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;font-weight:700;color:${kindColor(ev.kind)};">${escapeHtml(ev.category || (ev.kind === "deadline" ? "불변기간" : "기일"))}</td>
       <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(ev.time || "")}</td>
       <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(ev.client || "")}</td>
       <td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(ev.caseTitle || "")}${ev.caseNumber ? ` (${escapeHtml(ev.caseNumber)})` : ""}</td>
@@ -226,7 +311,7 @@ export function buildMonthReportHtml(year, month, cases = [], todayStr = "") {
 <html lang="ko">
 <head>
 <meta charset="utf-8" />
-<title>${year}년 ${month}월 사건 일정표</title>
+<title>${year}년 ${month}월 사건 및 공적 일정표</title>
 <style>
   body { font-family: 'Malgun Gothic', '맑은 고딕', sans-serif; color: #111827; margin: 24px; background: #FFFFFF; }
   h1 { font-size: 18px; margin: 0 0 12px; border-bottom: 2px solid #0F172A; padding-bottom: 6px; }
@@ -238,7 +323,7 @@ export function buildMonthReportHtml(year, month, cases = [], todayStr = "") {
 </style>
 </head>
 <body>
-  <h1>${year}년 ${month}월 기일 및 불변기간 일정표</h1>
+  <h1>${year}년 ${month}월 기일, 불변기간, 공적 일정표</h1>
   <table>
     <thead><tr><th>일</th><th>월</th><th>화</th><th>수</th><th>목</th><th>금</th><th>토</th></tr></thead>
     <tbody>${calendarRows}</tbody>

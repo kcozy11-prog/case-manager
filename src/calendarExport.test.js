@@ -35,6 +35,6 @@ test("엑셀 CSV와 월간 리포트 HTML 출력", () => {
   assert.match(casesCsv, /3500000/);
 
   const html = buildMonthReportHtml(2026, 11, SAMPLE, "2026-11-13");
-  assert.match(html, /2026년 11월 기일 및 불변기간 일정표/);
+  assert.match(html, /2026년 11월 기일, 불변기간, 공적 일정표/);
   assert.equal(html.includes("·"), false);
 });

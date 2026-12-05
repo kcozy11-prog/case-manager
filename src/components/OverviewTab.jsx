@@ -11,6 +11,7 @@ import {
   isDeadlineUnconfirmed,
 } from "../deadlineRules";
 import { buildAppealDeadlineFromHearing } from "../courtSync";
+import { isNonHearingEventType } from "../officialSchedules";
 
 const RULE_GROUPS = ["민사", "강제집행", "가사", "행정", "형사", "회생/파산"];
 
@@ -38,23 +39,35 @@ function HearingRow({
   onSaveMemo,
   onCancelMemo,
 }) {
-  const isJudgment = /선고|판결/.test(h.type || "");
+  const isOfficial = isNonHearingEventType(h);
+  const isJudgment = !isOfficial && /선고|판결/.test(h.type || "");
   const memo = hearingMemoText(h);
   const isEditingMemo = editingMemo !== null;
+  const rowTone = upcoming
+    ? (isOfficial ? "bg-teal-50/40 border-teal-200/80" : "bg-sky-50/40 border-sky-200/80")
+    : "bg-slate-50/70 border-slate-200/70";
   return (
-    <div
-      className={`rounded-lg px-3.5 py-2.5 border ${
-        upcoming ? "bg-sky-50/40 border-sky-200/80" : "bg-slate-50/70 border-slate-200/70"
-      }`}
-    >
+    <div className={`rounded-lg px-3.5 py-2.5 border ${rowTone}`}>
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
           <DdayBadge dateStr={h.date} small />
           <div className="min-w-0">
             <div className="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
               <span>{formatDotDateWithDay(h.date)}</span>
-              {h.time && <span className="text-indigo-600 font-semibold tabular-nums">{h.time}</span>}
-              <span>{h.type}</span>
+              {h.time && (
+                <span className={`${isOfficial ? "text-teal-700" : "text-indigo-600"} font-semibold tabular-nums`}>
+                  {h.time}
+                </span>
+              )}
+              {isOfficial && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 font-semibold">
+                  {h.type || "공적 일정"}
+                </span>
+              )}
+              {!isOfficial && <span>{h.type}</span>}
+              {isOfficial && h.summary && h.summary !== h.type && (
+                <span className="text-slate-700 font-medium">{h.summary}</span>
+              )}
               {h.fromCalendar && (
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-600 font-medium">LBOX</span>
               )}
@@ -633,7 +646,12 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
 
         {/* 2. 기일 카드 */}
         <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
-          <h3 className="text-base font-bold text-slate-900">기일</h3>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-base font-bold text-slate-900">기일</h3>
+            {hearings.some((h) => isNonHearingEventType(h)) && (
+              <span className="text-[11px] text-teal-700">사건 연결 회의와 공적 일정은 청록색으로 구분 표시</span>
+            )}
+          </div>
 
           <div className="flex gap-2 flex-wrap">
             <select

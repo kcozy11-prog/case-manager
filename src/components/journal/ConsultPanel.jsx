@@ -4,9 +4,9 @@ import { useState, useEffect } from "react";
 //  - hearings: 그 날짜에 잡힌 사건 기일(보기만) [{ key, caseTitle, time, type, result }]
 //  - consults: 그 날짜의 수임 전 상담 일정(meta/consultations). 상담 메모는 일지 저장과 따로 「메모 저장」으로 바로 저장한다.
 //  - onCreateCase(consult): 수임하면 사건 등록 창을 연다(일정은 기일·진행경과로, 메모는 진행경과로 옮김)
-export default function ConsultPanel({ hearings = [], consults = [], onSaveMemo = null, onCreateCase = null }) {
-  if (!hearings.length && !consults.length) {
-    return <div className="text-xs text-slate-300 px-1 py-1">이 날짜에 잡힌 기일이나 상담 일정이 없습니다. LBOX의 사건번호 없는 「상담」·「미팅」 일정은 동기화 때 여기로 옵니다.</div>;
+export default function ConsultPanel({ hearings = [], officials = [], consults = [], onSaveMemo = null, onCreateCase = null }) {
+  if (!hearings.length && !officials.length && !consults.length) {
+    return <div className="text-xs text-slate-300 px-1 py-1">이 날짜에 잡힌 기일, 회의/공적 일정, 상담 일정이 없습니다.</div>;
   }
   return (
     <div className="space-y-1.5">
@@ -14,7 +14,14 @@ export default function ConsultPanel({ hearings = [], consults = [], onSaveMemo 
         <div key={h.key} className="flex items-center gap-2 text-sm text-slate-700 bg-white border border-slate-100 rounded-lg px-2.5 py-1.5">
           <span className="text-[11px] font-mono text-slate-400 w-10 flex-shrink-0">{h.time || "—"}</span>
           <span className="text-[11px] px-1.5 rounded bg-indigo-50 text-indigo-600 border border-indigo-100 flex-shrink-0">기일</span>
-          <span className="min-w-0 truncate">{h.caseTitle} · {h.type}{h.result ? ` (${h.result})` : ""}</span>
+          <span className="min-w-0 truncate">{h.caseTitle} / {h.type}{h.result ? ` (${h.result})` : ""}</span>
+        </div>
+      ))}
+      {officials.map((o) => (
+        <div key={o.id} className="flex items-center gap-2 text-sm text-slate-700 bg-white border border-teal-100 rounded-lg px-2.5 py-1.5">
+          <span className="text-[11px] font-mono text-slate-400 w-10 flex-shrink-0">{o.time || "—"}</span>
+          <span className="text-[11px] px-1.5 rounded bg-teal-50 text-teal-700 border border-teal-200 flex-shrink-0">{o.category || "공적 일정"}</span>
+          <span className="min-w-0 truncate">{o.summary}{o.location ? ` (${o.location})` : ""}</span>
         </div>
       ))}
       {consults.map((c) => (

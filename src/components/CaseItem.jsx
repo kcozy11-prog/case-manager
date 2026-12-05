@@ -1,10 +1,11 @@
 import { dday, fmtDate, TYPE_STYLE } from "../utils";
 import { getCaseNextDeadline } from "../caseList";
+import { isNonHearingEventType } from "../officialSchedules";
 import { DdayBadge, TypeBadge } from "./Badges";
 
 export default function CaseItem({ c, selected, onClick }) {
   const nextHearing = (c.hearings || [])
-    .filter(h => dday(h.date) >= 0)
+    .filter(h => h && !isNonHearingEventType(h) && dday(h.date) >= 0)
     .sort((a, b) => new Date(a.date) - new Date(b.date))[0];
   const nextDeadline = getCaseNextDeadline(c);
   const dlDday = nextDeadline ? dday(nextDeadline.date) : null;

@@ -11,8 +11,17 @@ function caseLabel(c) {
 }
 
 // onIgnore(eventId): '다시 보지 않기' — 무시 목록에 영구 저장되어 다음 동기화부터 수동 확인 목록에 오르지 않는다.
-// onMarkConsult(item): '상담(사건 없음)으로 두기' — 수임 전 상담 일정으로 남겨 업무일지 그 날짜에 보이고, 다음 동기화부터 여기 오르지 않는다.
-export default function UnmatchedCalendarEventsModal({ events, cases, onAddToCase, onIgnore = null, onMarkConsult = null, onClose }) {
+// onMarkConsult(item): '상담(사건 없음)으로 두기' — 수임 전 상담 일정으로 남겨 업무일지/캘린더에 보이고, 다음 동기화부터 여기 오르지 않는다.
+// onMarkOfficial(item, category): '회의/공적 일정으로 두기' — LBOX 회의/공적 일정으로 분리해 대시보드와 캘린더에 구분 표시한다.
+export default function UnmatchedCalendarEventsModal({
+  events,
+  cases,
+  onAddToCase,
+  onIgnore = null,
+  onMarkConsult = null,
+  onMarkOfficial = null,
+  onClose,
+}) {
   const initialSelections = Object.fromEntries(events.map((item, idx) => [eventKey(item, idx), ""]));
   const [selections, setSelections] = useState(initialSelections);
   const [dismissed, setDismissed] = useState(new Set());
@@ -64,6 +73,20 @@ export default function UnmatchedCalendarEventsModal({ events, cases, onAddToCas
     }
   };
 
+  const handleOfficial = async (item, index, category) => {
+    const key = eventKey(item, index);
+    setSavingId(key);
+    setErrors(prev => ({ ...prev, [key]: "" }));
+    try {
+      await onMarkOfficial(item, category);
+      setDismissed(prev => new Set([...prev, key]));
+    } catch (e) {
+      setErrors(prev => ({ ...prev, [key]: e.message || "공적 일정 저장 실패" }));
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const skipAll = () => {
     setDismissed(prev => new Set([
       ...prev,
@@ -77,7 +100,7 @@ export default function UnmatchedCalendarEventsModal({ events, cases, onAddToCas
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between" style={{ background: "#1E293B" }}>
           <div>
             <div className="text-white font-semibold">⚖️ 수동 확인 필요한 LBOX 일정</div>
-            <div className="text-slate-400 text-xs">사건번호가 일치하는 사건이 없거나 일정에서 사건번호를 찾을 수 없을 때만 수동 확인합니다. 오늘 이후 일정만 가져옵니다. 사건번호 없는 「상담」·「미팅」 일정은 자동으로 상담 일정(업무일지)으로 갑니다.</div>
+            <div className="text-slate-400 text-xs">사건번호가 일치하지 않는 LBOX 일정만 수동 확인합니다. 사건번호 없는 회의/세미나 등 공적 일정과 상담/미팅은 자동으로 분리되며, 아래에서도 바로 분류할 수 있습니다.</div>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none">✕</button>
         </div>
@@ -133,6 +156,26 @@ export default function UnmatchedCalendarEventsModal({ events, cases, onAddToCas
                     >
                       이번엔 건너뛰기
                     </button>
+                    {onMarkOfficial && (item.event?.id || item.id) && (
+                      <>
+                        <button
+                          onClick={() => handleOfficial(item, idx, "회의")}
+                          disabled={savingId === key}
+                          className="text-xs text-teal-700 hover:text-teal-900 border border-teal-200 hover:border-teal-400 bg-white px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                          title="법원 기일이 아닌 회의 일정으로 분류합니다. 대시보드와 캘린더에 구분 표시됩니다."
+                        >
+                          회의로 두기
+                        </button>
+                        <button
+                          onClick={() => handleOfficial(item, idx, "공적 일정")}
+                          disabled={savingId === key}
+                          className="text-xs text-teal-700 hover:text-teal-900 border border-teal-200 hover:border-teal-400 bg-white px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                          title="세미나, 출장, 행사 등 공적 일정으로 분류합니다. 대시보드와 캘린더에 구분 표시됩니다."
+                        >
+                          공적 일정으로 두기
+                        </button>
+                      </>
+                    )}
                     {onMarkConsult && (item.event?.id || item.id) && (
                       <button
                         onClick={() => handleConsult(item, idx)}
