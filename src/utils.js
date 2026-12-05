@@ -27,6 +27,13 @@ export const fmtMoney = (n) => n ? Number(n).toLocaleString() + "원" : "—";
 // ── 상수 ──────────────────────────────────────────────────────────────────────
 export const TYPES = ["전체", "민사", "가사", "지급명령", "강제집행", "행정", "형사(고소)", "형사(피의)", "형사(재판)", "학교폭력", "자문"];
 export const STATUSES = ["전체", "진행중", "종결"];
+export const STAGES = ["사건화 전", "경찰", "검찰", "법원"];
+export const PARTY_ROLES = [
+  "원고대리인", "피고대리인", "신청인대리인", "피신청인대리인",
+  "고소대리인", "피의자변호인", "피고인변호인",
+  "채권자대리인", "채무자대리인", "자문",
+];
+export const RECEIPT_TYPES = ["미지정", "현금영수증", "세금계산서", "카드"];
 
 export const TYPE_STYLE = {
   "민사":       { dot: "#6366F1", badge: "bg-indigo-50 text-indigo-700 border-indigo-200" },
@@ -53,12 +60,24 @@ export const MEMO_CAT_STYLE = {
 
 export const emptyCase = () => ({
   id: `c${Date.now()}`, title: "", type: "민사", status: "진행중",
-  client: "", clientContact: "",
-  opponent: "",
+  starred: false,
+  stage: "법원",
+  division: "",
+  partyRole: "",
+  filingDate: "",
+  receiptNumber: "",
+  claimValue: "",
+  issueMemo: "",
+  client: "", clientContact: "", clientEmail: "",
+  opponent: "", opponentCounsel: "",
   manager: "", managerOrg: "", managerContact: "",
   court: "", caseNumber: "",
-  retainer: { amount: "", date: "", successFee: "", successFeeAmount: "",
-    paidAmount: "", successFeeCollected: "" },
+  retainer: {
+    amount: "", date: "", successFee: "", successFeeAmount: "",
+    paidAmount: "", successFeeCollected: "",
+    dueDate: "", paidDate: "", refundAmount: "",
+    receiptType: "", receiptIssued: false, receiptIssuedDate: "", receiptApprovalNo: "",
+  },
   closeResult: "", closeReason: "", closedDate: "",
   hearings: [], timeline: [], memos: [], documents: [], todos: [], briefs: [],
 });

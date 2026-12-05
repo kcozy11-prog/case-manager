@@ -3,16 +3,24 @@ import { auth, provider, db, firebaseProjectId } from "./firebase";
 import { onAuthStateChanged, signOut, signInWithPopup, GoogleAuthProvider } from "firebase/auth";
 import { collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch, getDoc, getDocFromServer, getDocsFromServer, runTransaction, arrayUnion, updateDoc, deleteField, FieldPath } from "firebase/firestore";
 import { TYPES, todayStr, dday, fmtDate, emptyCase, SAMPLE_CASES, localDateStr } from "./utils";
-import { LIST_STATUSES, CASE_SORT_OPTIONS, filterCaseList, countCasesByListStatus, firstActiveCaseId } from "./caseList";
+import { LIST_STATUSES, CASE_SORT_OPTIONS, filterCaseList, countCasesByListStatus, countStarredCases, firstActiveCaseId } from "./caseList";
 import { TypeBadge } from "./components/Badges";
 import LoginScreen from "./components/LoginScreen";
 import AppLogo from "./components/AppLogo";
-import StatsBar from "./components/StatsBar";
+import SidebarNav from "./components/SidebarNav";
+import DashboardView from "./components/DashboardView";
+import CaseListView from "./components/CaseListView";
+import CaseDetailPanel from "./components/CaseDetailPanel";
+import CalendarView from "./components/CalendarView";
+import FinanceView from "./components/FinanceView";
+import CourtSyncModal from "./components/CourtSyncModal";
+import ClientNoticeModal from "./components/ClientNoticeModal";
 import CaseItem from "./components/CaseItem";
-import OverviewTab from "./components/OverviewTab";
-import TodosTab from "./components/TodosTab";
 import AiParseModal from "./components/AiParseModal";
 import ClaudeInboxModal from "./components/ClaudeInboxModal";
+import { isDeadlineUnconfirmed } from "./deadlineRules";
+import { buildFinanceSummary } from "./financeUtils";
+import { buildDemoCases } from "./demoData";
 import { planBatch, planCaseCreates, planJournalItems, addDelegatedToJournalEntry, buildBindingCode, buildAllBindingsExport, buildLedgerPatch, ledgerBatchesToPrune, ledgerItemIds } from "./claudeInbox";
 import { resolveClaudeGuard, claudeLedgerEntries } from "./claudeGuard";
 import CaseFormModal from "./components/CaseFormModal";
@@ -179,30 +187,42 @@ async function commitCaseDiff(uid, caseId, diff, newCase) {
 }
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const demoMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "demo";
+  const [demoCases, setDemoCases] = useState(() => (demoMode ? buildDemoCases(todayStr) : []));
+  const [demoStandaloneTodos, setDemoStandaloneTodos] = useState(() => (
+    demoMode ? [{ id: 9001, text: "이신 법무법인 등기부등본 발급", details: "", priority: "보통", dueDate: todayStr, done: false }] : []
+  ));
+  const [user, setUser] = useState(() => (demoMode ? { uid: "demo", displayName: "김명진 변호사" } : null));
+  const [authLoading, setAuthLoading] = useState(!demoMode);
   const [serverCases, setServerCases] = useState([]);
   // 서버 판본을 받았는지. 기기 캐시(옛 판본일 수 있음)만 본 상태에서는 자동 동기화·일괄 정리를 하지 않는다.
-  const [casesSynced, setCasesSynced] = useState(false);
+  const [casesSynced, setCasesSynced] = useState(demoMode);
   const [serverStandaloneTodos, setServerStandaloneTodos] = useState([]);
   const [writerState, setWriterState] = useState({ pending: 0, waiting: false, error: null });
   const writerNotice = pendingNotice(writerState);
   const [writerTick, setWriterTick] = useState(0);
   const writerRef = useRef(null);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(() => (demoMode ? "demo-c1" : null));
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("진행중"); // 진행중 | 종결 (종결 사건은 검색·종결 목록에서만)
+  const [onlyStarred, setOnlyStarred] = useState(false);
   const [typeFilter, setTypeFilter] = useState("전체");
   const [caseSort, setCaseSort] = useState(() => {
     try { return localStorage.getItem("caseManager.caseSort") || "urgent"; } catch { return "urgent"; }
   });
   const [onlyActionable, setOnlyActionable] = useState(false);
+  const [caseListMode, setCaseListMode] = useState(() => {
+    try { return localStorage.getItem("caseManager.caseListMode") || "table"; } catch { return "table"; }
+  });
   const [copiedCaseNo, setCopiedCaseNo] = useState(false);
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgeBatches, setBridgeBatches] = useState([]);
   const processedWidgetActionIdsRef = useRef(new Set());
   const [activeTab, setActiveTab] = useState("overview");
-  const [appMode, setAppMode] = useState("cases"); // cases | journal
+  const [activeView, setActiveView] = useState("dashboard"); // dashboard | cases | caseDetail | calendar | finance | journal
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [showCourtSync, setShowCourtSync] = useState(false);
+  const [clientNoticeTarget, setClientNoticeTarget] = useState(null); // { caseObj, hearing, kind }
   // 업무일지에 저장하지 않은 입력이 있는지 (화면을 바꾸거나 로그아웃할 때 경고)
   const journalDirtyRef = useRef(false);
   const onJournalDirtyChange = useCallback((d) => { journalDirtyRef.current = !!d; }, []);
@@ -211,6 +231,15 @@ export default function App() {
       "업무일지에 저장하지 않은 내용이 있습니다.\n화면을 바꾸면 입력은 이 기기에 초안으로만 남습니다(업무일지를 다시 열면 복구할 수 있습니다). 계속할까요?",
     )
   ), []);
+  const navigateView = useCallback((nextView) => {
+    if (nextView === activeView) return;
+    if (activeView === "journal" && !confirmLeaveJournal()) return;
+    setActiveView(nextView);
+  }, [activeView, confirmLeaveJournal]);
+  const changeCaseListMode = useCallback((mode) => {
+    setCaseListMode(mode);
+    try { localStorage.setItem("caseManager.caseListMode", mode); } catch { /* ignore */ }
+  }, []);
   const [showSearch, setShowSearch] = useState(false);
   const [showAdv, setShowAdv] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -266,16 +295,17 @@ export default function App() {
 
   // Auth 상태 감지
   useEffect(() => {
+    if (demoMode) return undefined;
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthLoading(false);
     });
     return unsub;
-  }, []);
+  }, [demoMode]);
 
   // 사건 저장 대기열 (사건별 순서 보장 · 서버 연결 대기 · 화면 즉시 반영)
   useEffect(() => {
-    if (!user) return undefined;
+    if (!user || demoMode) return undefined;
     // 대기 중인 저장은 사용자별로 이 기기에 보관한다. 앱을 다시 열면 보관분을 불러와 화면에 겹쳐 보이고,
     // 서버 판본을 받은 뒤(casesSynced → release) 같은 diff 병합 경로로 보낸다.
     const writer = createCaseWriter({
@@ -301,6 +331,7 @@ export default function App() {
   // Firestore 실시간 동기화
   // includeMetadataChanges: 캐시 판본(fromCache)에서 서버 판본으로 넘어가는 순간을 알기 위해 켠다.
   useEffect(() => {
+    if (demoMode) return undefined;
     setCasesSynced(false);
     if (!user) { setServerCases([]); setSelectedId(null); return; }
     const colRef = collection(db, "users", user.uid, "cases");
@@ -340,6 +371,7 @@ export default function App() {
 
   // 사건과 연결하지 않는 일반 할 일 실시간 동기화
   useEffect(() => {
+    if (demoMode) return undefined;
     if (!user) { setServerStandaloneTodos([]); return; }
     const ref = doc(db, "users", user.uid, "meta", "standaloneTodos");
     const unsub = onSnapshot(ref, (snapshot) => {
@@ -352,18 +384,19 @@ export default function App() {
     return unsub;
   }, [user]);
 
-  // 화면에 보이는 사건 = 서버 판본 + 아직 서버에 반영 중인 저장분
+  // 화면에 보이는 사건 = 서버 판본 + 아직 서버에 반영 중인 저장분 (미리보기 모드에서는 demoCases)
   const cases = useMemo(
-    () => (writerRef.current ? writerRef.current.overlay(serverCases) : serverCases),
+    () => (demoMode ? demoCases : (writerRef.current ? writerRef.current.overlay(serverCases) : serverCases)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [serverCases, writerTick],
+    [demoMode, demoCases, serverCases, writerTick],
   );
   const standaloneTodos = useMemo(() => {
+    if (demoMode) return demoStandaloneTodos;
     if (!writerRef.current) return serverStandaloneTodos;
     const [pseudo] = writerRef.current.overlay([{ id: STANDALONE_TODOS_CASE_ID, todos: serverStandaloneTodos }]);
     return Array.isArray(pseudo?.todos) ? pseudo.todos : serverStandaloneTodos;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverStandaloneTodos, writerTick]);
+  }, [demoMode, demoStandaloneTodos, serverStandaloneTodos, writerTick]);
   const casesRef = useRef(cases);
   casesRef.current = cases;
   const standaloneTodosRef = useRef(standaloneTodos);
@@ -376,6 +409,15 @@ export default function App() {
   // select=false: 캘린더·할 일 자동 동기화처럼 백그라운드 저장일 때는 보고 있던 사건을 바꾸지 않는다.
   // claudeGuard: Claude 반영 저장 보호 정보(planBatch 의 guard) — 저장 순간 서버 최신본에 맞춰 풀린다(commitClaudeDiff)
   const saveCase = useCallback((next, { base, select = true, claudeGuard = null } = {}) => {
+    if (demoMode) {
+      const clean = stripTransient(next);
+      if (select) setSelectedId(clean.id);
+      setDemoCases((prev) => {
+        const exists = prev.some((x) => x.id === clean.id);
+        return exists ? prev.map((x) => (x.id === clean.id ? clean : x)) : [clean, ...prev];
+      });
+      return Promise.resolve("saved");
+    }
     const writer = writerRef.current;
     if (!user || !writer || !next?.id) return Promise.resolve("skipped");
     const clean = stripTransient(next);
@@ -386,7 +428,7 @@ export default function App() {
       : writer.submit(clean.id, claudeGuard ? { ...diffCase({ id: clean.id }, clean), claude: claudeGuard } : diffCase({ id: clean.id }, clean), { newCase: clean });
     work.catch(() => {}); // 실패는 상단 배너(writerState.error)로 알린다
     return work;
-  }, [user]);
+  }, [user, demoMode]);
 
   // 캘린더에서 가져온 할일 일괄 삭제 (1회 마이그레이션) — 서버 판본을 받은 뒤에만
   const calTodoMigrated = useRef(false);
@@ -435,15 +477,40 @@ export default function App() {
 
   // 기본은 진행 중 사건만. 종결 사건은 '종결' 목록을 고르거나 검색할 때만 보인다.
   const filtered = useMemo(
-    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter, sort: caseSort, onlyActionable, today: todayStr }),
-    [cases, search, statusFilter, typeFilter, caseSort, onlyActionable],
+    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter, sort: caseSort, onlyActionable, onlyStarred, today: todayStr }),
+    [cases, search, statusFilter, typeFilter, caseSort, onlyActionable, onlyStarred],
   );
   const changeCaseSort = useCallback((nextSort) => {
     setCaseSort(nextSort);
     try { localStorage.setItem("caseManager.caseSort", nextSort); } catch { /* ignore */ }
   }, []);
   const statusCounts = useMemo(() => countCasesByListStatus(cases), [cases]);
+  const starredCount = useMemo(() => countStarredCases(cases), [cases]);
+  const unconfirmedDeadlineCount = useMemo(() => {
+    let n = 0;
+    for (const c of cases) {
+      if (!c || c.status === "종결") continue;
+      for (const m of c.memos || []) {
+        if (isDeadlineUnconfirmed(m)) n += 1;
+      }
+    }
+    return n;
+  }, [cases]);
+  const financeSummary = useMemo(() => buildFinanceSummary(cases, todayStr), [cases]);
   const searching = search.trim().length > 0;
+
+  const openCase = useCallback((caseId, tab = "overview") => {
+    if (!caseId) return;
+    if (activeView === "journal" && !confirmLeaveJournal()) return;
+    setSelectedId(caseId);
+    setActiveTab(tab || "overview");
+    if (caseListMode === "split") {
+      setActiveView("cases");
+      setMobileView("detail");
+    } else {
+      setActiveView("caseDetail");
+    }
+  }, [activeView, confirmLeaveJournal, caseListMode]);
 
   // 가장 가까운 예정 기일 계산
   const nextHearing = useMemo(() => {
@@ -463,6 +530,10 @@ export default function App() {
 
   // 일반 할 일 저장: base 는 그 수정의 출발점(화면이 보던 목록). 바뀐 할 일만 서버 최신 목록에 얹는다.
   const saveStandaloneTodos = useCallback((standaloneCase, base) => {
+    if (demoMode) {
+      setDemoStandaloneTodos(Array.isArray(standaloneCase?.todos) ? standaloneCase.todos : []);
+      return Promise.resolve("saved");
+    }
     const writer = writerRef.current;
     if (!user || !writer) return Promise.resolve("skipped");
     const before = { id: STANDALONE_TODOS_CASE_ID, todos: Array.isArray(base?.todos) ? base.todos : standaloneTodosRef.current };
@@ -470,7 +541,7 @@ export default function App() {
     const work = writer.submit(STANDALONE_TODOS_CASE_ID, diffCase(before, after));
     work.catch(() => {});
     return work;
-  }, [user]);
+  }, [user, demoMode]);
 
   // 업무일지 → 사건 기록 전용 저장: 서버 반영(트랜잭션 완료)을 확인해 결과를 배너로 알린다.
   //  - 서버에 닿지 않으면 저장 대기열이 연결될 때까지 들고 있다가 자동으로 보낸다(10초 넘으면 대기 안내).
@@ -499,11 +570,67 @@ export default function App() {
   }, [user, saveCase]);
 
   const deleteCase = useCallback(async (caseId) => {
+    if (demoMode) {
+      setDemoCases((prev) => prev.filter((c) => c.id !== caseId));
+      setSelectedId((prev) => (prev === caseId ? null : prev));
+      setActiveView("cases");
+      setMobileView("list");
+      return;
+    }
     if (!user) return;
     if (writerRef.current) writerRef.current.dropCase(caseId);
     await deleteDoc(doc(db, "users", user.uid, "cases", caseId));
+    setActiveView("cases");
     setMobileView("list");
-  }, [user]);
+  }, [user, demoMode]);
+
+  // 대시보드 빠른 할 일 추가: 사건명과 유일하게 맞으면 사건 할 일로, 아니면 일반 할 일로 저장
+  const quickAddDashboardTodo = useCallback((text, dueDate = "") => {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    const matched = matchCaseForQuickTodo(clean, casesRef.current);
+    const newTodo = {
+      id: Date.now(),
+      text: clean,
+      details: "",
+      priority: "보통",
+      dueDate: dueDate || "",
+      done: false,
+    };
+    if (matched) {
+      saveCase({ ...matched, todos: [...(matched.todos || []), newTodo] }, { base: matched, select: false });
+    } else {
+      saveStandaloneTodos({ todos: [...standaloneTodosRef.current, newTodo] }, { todos: standaloneTodosRef.current });
+    }
+  }, [saveCase, saveStandaloneTodos]);
+
+  // 대시보드 할 일 체크 완료 처리 (서면 작성 할 일은 제출 대기 서면으로 자동 이동)
+  const toggleDashboardTodoDone = useCallback((todo) => {
+    if (!todo) return;
+    if (todo.standalone) {
+      const nextTodos = standaloneTodosRef.current.map((t) =>
+        t.id === todo.id ? { ...t, done: !t.done, completedDate: todayStr } : t,
+      );
+      saveStandaloneTodos({ todos: nextTodos }, { todos: standaloneTodosRef.current });
+      return;
+    }
+    const target = casesRef.current.find((c) => c.id === todo.caseId);
+    if (!target) return;
+    const next = isBriefDraftingTodo(todo.text)
+      ? moveTodoToBrief(target, todo.id, todayStr).caseObj
+      : markTodoDone(target, todo.id, todayStr);
+    saveCase(next, { base: target, select: false });
+  }, [saveCase, saveStandaloneTodos]);
+
+  // 대시보드 불변기간 확인 체크
+  const confirmDeadlineMemo = useCallback((caseId, memoId) => {
+    const target = casesRef.current.find((c) => c.id === caseId);
+    if (!target) return;
+    const nextMemos = (target.memos || []).map((m) =>
+      m && m.id === memoId ? { ...m, confirmed: true, confirmedAt: new Date().toISOString() } : m,
+    );
+    saveCase({ ...target, memos: nextMemos }, { base: target, select: false });
+  }, [saveCase]);
 
   // 착수금 일괄 완납처리: 약정액 > 입금액인 사건 모두 paidAmount=amount (멱등)
   const bulkMarkRetainersPaid = useCallback(async () => {
@@ -593,14 +720,14 @@ export default function App() {
 
   const overdueOnceStarted = useRef(false);
   useEffect(() => {
-    if (!user || !casesSynced || overdueOnceStarted.current) return;
+    if (demoMode || !user || !casesSynced || overdueOnceStarted.current) return;
     overdueOnceStarted.current = true;
     startOverdueOnce();
-  }, [user, casesSynced, startOverdueOnce]);
+  }, [demoMode, user, casesSynced, startOverdueOnce]);
 
   // 정리 기록 구독: 가장 최근 정리를 위쪽 안내줄로 보여 준다(닫거나 되돌리기 전까지, 모든 기기에서)
   useEffect(() => {
-    if (!user) { setTodoCleanupDoc(null); return undefined; }
+    if (demoMode || !user) { setTodoCleanupDoc(null); return undefined; }
     return onSnapshot(doc(db, "users", user.uid, "meta", "todoCleanup"),
       (snap) => setTodoCleanupDoc(snap.exists() ? snap.data() : null),
       (e) => console.warn("정리 기록 동기화 오류:", e));
@@ -714,7 +841,7 @@ export default function App() {
 
   // ── Claude 반영 검토함 ──────────────────────────────────────────────────
   useEffect(() => {
-    if (!user || (!showClaudeInbox && bridgeBatches.length === 0)) { setClaudeLedger(null); return undefined; }
+    if (demoMode || !user || (!showClaudeInbox && bridgeBatches.length === 0)) { setClaudeLedger(null); return undefined; }
     const ref = doc(db, "users", user.uid, "meta", "claudeInbox");
     return onSnapshot(ref, { includeMetadataChanges: true }, (snap) => {
       const fromServer = !snap.metadata.fromCache;
@@ -919,8 +1046,7 @@ export default function App() {
       if (inInput) return;
       if (e.altKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (appMode === "journal" && !confirmLeaveJournal()) return;
-        setAppMode((m) => (m === "cases" ? "journal" : "cases"));
+        navigateView(activeView === "journal" ? "dashboard" : "journal");
       } else if (e.altKey && e.key.toLowerCase() === "i" && casesSynced) {
         e.preventDefault();
         setShowClaudeInbox(true);
@@ -928,7 +1054,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [appMode, confirmLeaveJournal, casesSynced]);
+  }, [activeView, navigateView, casesSynced]);
 
 
   // ── 구글 캘린더 동기화 ──────────────────────────────────────────────────
@@ -1020,11 +1146,11 @@ export default function App() {
 
   // ── 수임 전 상담 일정 (meta/consultations) ─────────────────────────────────
   useEffect(() => {
-    if (!user) { setConsultations({}); return undefined; }
+    if (demoMode || !user) { setConsultations({}); return undefined; }
     return onSnapshot(doc(db, "users", user.uid, "meta", "consultations"),
       (snap) => setConsultations(snap.exists() ? (snap.data().items || {}) : {}),
       (e) => console.warn("상담 일정 구독 오류", e));
-  }, [user]);
+  }, [user, demoMode]);
 
   // 수동 확인 창 「상담(사건 없음)으로 두기」: 일정으로 남기고 다음 동기화부터 수동 확인 창에 올리지 않는다
   const markCalendarEventAsConsult = useCallback(async (calendarItem) => {
@@ -1236,13 +1362,14 @@ export default function App() {
 
   // 업무일지 구독 → 오늘 기준 미완료 오늘·내일 할 일
   useEffect(() => {
+    if (demoMode) { setJournalEntries({}); setJournalServerSeen(true); return undefined; }
     setJournalServerSeen(false);
     if (!user) { setJournalEntries({}); return undefined; }
     return subscribeJournal(user.uid, (map, meta) => {
       setJournalEntries(map);
       if (!meta?.fromCache) setJournalServerSeen(true);
     });
-  }, [user]);
+  }, [user, demoMode]);
   const journalTasks = useMemo(() => journalPendingTasks(journalEntries, journalTodayKey()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [journalEntries, dayChanged]);
@@ -1392,7 +1519,7 @@ export default function App() {
   }, [user, casesSynced, saveCase, saveStandaloneTodos, quickSubmitBrief]);
 
   useEffect(() => {
-    if (!user || !casesSynced) return undefined;
+    if (demoMode || !user || !casesSynced) return undefined;
     const timer = setTimeout(() => {
       const snap = buildBridgeSnapshot({ cases, standaloneTodos, journalTasks, today: localDateStr(new Date()) });
       pushBridgeSnapshot(snap).then((res) => {
@@ -1400,10 +1527,10 @@ export default function App() {
       });
     }, 500);
     return () => clearTimeout(timer);
-  }, [user, casesSynced, cases, standaloneTodos, journalTasks]);
+  }, [demoMode, user, casesSynced, cases, standaloneTodos, journalTasks]);
 
   useEffect(() => {
-    if (!user || !casesSynced) return undefined;
+    if (demoMode || !user || !casesSynced) return undefined;
     let alive = true;
     const loop = async () => {
       while (alive) {
@@ -1423,20 +1550,20 @@ export default function App() {
     };
     loop();
     return () => { alive = false; };
-  }, [user, casesSynced, applyWidgetActions]);
+  }, [demoMode, user, casesSynced, applyWidgetActions]);
 
   // 내보내기 기록 구독 → 마지막 백업 N일 전
   useEffect(() => {
-    if (!user) { setExportItems([]); return undefined; }
+    if (demoMode || !user) { setExportItems([]); return undefined; }
     return onSnapshot(doc(db, "users", user.uid, "meta", "exports"),
       (snap) => setExportItems(snap.exists() && Array.isArray(snap.data().items) ? snap.data().items : []),
       (e) => console.warn("[백업] 내보내기 기록 구독 오류", e));
-  }, [user]);
+  }, [demoMode, user]);
   const backupInfo = useMemo(() => lastBackupInfo(exportItems, Date.now()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [exportItems, dayChanged]);
   const todayKeyKst = localDateStr(new Date());
-  const showBackupNotice = !!user && casesSynced && backupInfo.stale && backupNoticeHiddenOn !== todayKeyKst;
+  const showBackupNotice = !demoMode && !!user && casesSynced && backupInfo.stale && backupNoticeHiddenOn !== todayKeyKst;
   const hideBackupNoticeToday = useCallback(() => {
     const k = localDateStr(new Date());
     setBackupNoticeHiddenOn(k);
@@ -1703,436 +1830,435 @@ export default function App() {
 
   if (!user) return <LoginScreen onToken={handleToken} />;
 
+  const handleLogout = () => {
+    if (activeView === "journal" && !confirmLeaveJournal()) return;
+    if ((writerRef.current?.state().pending || 0) > 0 && !window.confirm("서버에 아직 보내지 못한 사건 저장이 있습니다. 이 기기에 보관되어 다시 로그인하면 이어서 보냅니다. 로그아웃할까요?")) return;
+    sessionStorage.removeItem("googleToken");
+    setGoogleToken(null);
+    signOut(auth);
+  };
+
+  const navHighlight = activeView === "caseDetail" ? "cases" : activeView;
+
   return (
     <>
       <style>{`
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: 'Apple SD Gothic Neo', 'Noto Sans KR', -apple-system, sans-serif; }
+        body { font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', -apple-system, sans-serif; background: #F5F7FA; color: #0F172A; }
         .input { border: 1px solid #E2E8F0; border-radius: 8px; padding: 6px 10px; font-size: 13px;
-          color: #334155; background: white; outline: none; width: 100%; }
-        .input:focus { border-color: #818CF8; box-shadow: 0 0 0 2px rgba(99,102,241,0.15); }
+          color: #1E293B; background: white; outline: none; width: 100%; }
+        .input:focus { border-color: #182B49; box-shadow: 0 0 0 2px rgba(24,43,73,0.12); }
         .input-sm { border: 1px solid #E2E8F0; border-radius: 6px; padding: 5px 8px; font-size: 12px;
-          color: #334155; background: white; outline: none; width: 100%; }
-        .input-sm:focus { border-color: #818CF8; box-shadow: 0 0 0 2px rgba(99,102,241,0.12); }
-        .btn-primary { background: #4F46E5; color: white; border: none; border-radius: 8px;
+          color: #1E293B; background: white; outline: none; width: 100%; }
+        .input-sm:focus { border-color: #182B49; box-shadow: 0 0 0 2px rgba(24,43,73,0.10); }
+        .btn-primary { background: #182B49; color: white; border: none; border-radius: 8px;
           padding: 7px 14px; font-size: 13px; cursor: pointer; font-weight: 600; transition: background 0.15s; }
-        .btn-primary:hover { background: #4338CA; }
-        .btn-primary:disabled { background: #A5B4FC; cursor: not-allowed; }
-        .btn-ghost { background: transparent; color: #64748B; border: 1px solid #E2E8F0; border-radius: 8px;
+        .btn-primary:hover { background: #1E3A5F; }
+        .btn-primary:disabled { background: #94A3B8; cursor: not-allowed; }
+        .btn-ghost { background: white; color: #475569; border: 1px solid #E2E8F0; border-radius: 8px;
           padding: 7px 14px; font-size: 13px; cursor: pointer; transition: all 0.15s; }
-        .btn-ghost:hover { background: #F8FAFC; border-color: #CBD5E1; }
-        ::-webkit-scrollbar { width: 5px; }
+        .btn-ghost:hover { background: #F8FAFC; border-color: #CBD5E1; color: #0F172A; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 3px; }
       `}</style>
 
-      <div className="flex flex-col h-screen bg-slate-100" style={{ minHeight: "100vh" }}>
-        {/* 업무일지→사건 저장 결과 진단 배너 */}
-        {caseSaveMsg && (
-          <div className={`px-4 py-2 text-sm flex items-center justify-between gap-3 ${
-            caseSaveMsg.type === "ok" ? "bg-emerald-600 text-white"
-            : caseSaveMsg.type === "warn" ? "bg-amber-500 text-white"
-            : caseSaveMsg.type === "pending" ? "bg-slate-700 text-white"
-            : "bg-red-600 text-white"
-          }`}>
-            <span className="font-medium break-all">{caseSaveMsg.text}</span>
-            <button onClick={() => setCaseSaveMsg(null)} className="flex-shrink-0 text-white/80 hover:text-white text-base leading-none px-1">✕</button>
-          </div>
-        )}
-        {dayChanged && (
-          <div className="px-4 py-2 text-sm flex items-center justify-between gap-3 bg-sky-600 text-white">
-            <span className="font-medium">날짜가 바뀌었습니다. 새로고침하면 D-day와 '오늘' 기준이 오늘 날짜로 맞춰집니다.</span>
-            <button onClick={() => window.location.reload()}
-              className="flex-shrink-0 text-xs border border-white/60 rounded px-2 py-1 hover:bg-white/10">새로고침</button>
-          </div>
-        )}
-        {/* 기한 지난 할 일 1회 정리 결과 (닫거나 되돌리기 전까지) */}
-        {cleanupNotice && (
-          <div className="px-4 py-2 text-sm bg-slate-700 text-white">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <span className="font-medium">기한 지난 미완료 할 일 {(cleanupNotice.items || []).length}건을 정리했습니다.</span>
-              <div className="flex items-center gap-2 flex-shrink-0">
-                <button onClick={() => setShowCleanupList((v) => !v)}
-                  className="text-xs border border-white/60 rounded px-2 py-1 hover:bg-white/10">{showCleanupList ? "목록 닫기" : "지운 목록"}</button>
-                <button onClick={undoCleanupNotice} disabled={cleanupBusy}
-                  className="text-xs border border-white/60 rounded px-2 py-1 hover:bg-white/10 disabled:opacity-50">{cleanupBusy ? "되살리는 중…" : "되돌리기"}</button>
-                <button onClick={closeCleanupNotice} disabled={cleanupBusy} title="안내 닫기"
-                  className="text-white/80 hover:text-white text-base leading-none px-1">✕</button>
-              </div>
-            </div>
-            {showCleanupList && (
-              <ul className="mt-2 max-h-48 overflow-y-auto text-xs text-slate-200 space-y-0.5">
-                {(cleanupNotice.items || []).map((it, i) => (
-                  <li key={i} className="break-words">
-                    {it.caseTitle} · {it.todo?.text || "(내용 없음)"}<span className="text-slate-400"> (기한 {fmtDate(it.todo?.dueDate)})</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {!cleanupNotice && overdueOnceState.phase === "running" && (
-          <div className="px-4 py-2 text-sm bg-slate-700 text-white font-medium">기한 지난 미완료 할 일을 정리하는 중…</div>
-        )}
-        {!cleanupNotice && overdueOnceState.phase === "error" && (
-          <div className="px-4 py-2 text-sm flex items-center justify-between gap-3 bg-red-600 text-white">
-            <span className="font-medium break-all">기한 지난 할 일 정리를 하지 못했습니다({overdueOnceState.message}). 지운 것은 없습니다.</span>
-            <button onClick={startOverdueOnce}
-              className="flex-shrink-0 text-xs border border-white/60 rounded px-2 py-1 hover:bg-white/10">다시 시도</button>
-          </div>
-        )}
-        {!cleanupNotice && overdueOnceState.phase !== "running" && overdueOnceZero && (
-          <div className="px-4 py-2 text-sm flex items-center justify-between gap-3 bg-slate-700 text-white">
-            <span className="font-medium">기한 지난 할 일 정리: 기한이 {fmtDate(overdueOnceZero.cutoff)}보다 앞선 미완료 할 일이 없어 지운 것이 없습니다.</span>
-            <button onClick={closeCleanupNotice} title="안내 닫기"
-              className="flex-shrink-0 text-white/80 hover:text-white text-base leading-none px-1">✕</button>
-          </div>
-        )}
-        {showBackupNotice && (
-          <div className="px-4 py-2 text-sm flex items-center justify-between gap-3 bg-red-600 text-white flex-wrap">
-            <span className="font-medium">
-              ⚠ {backupInfo.none ? "내보내기(백업) 기록이 없습니다." : `${backupAgeLabel(backupInfo)}입니다(${formatBackupDate(backupInfo.at)}).`} 7일이 넘었으니 내보내기로 백업해 두세요.
-            </span>
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <button onClick={runExport} className="text-xs border border-white/70 rounded px-2 py-1 hover:bg-white/10">지금 내보내기</button>
-              <button onClick={hideBackupNoticeToday} className="text-xs text-white/80 hover:text-white px-1">오늘은 닫기</button>
-            </div>
-          </div>
-        )}
-        {/* 사건 저장 대기·실패 안내 */}
-        {writerNotice && (
-          <div className={`px-4 py-2 text-sm flex items-center justify-between gap-3 text-white ${writerNotice.tone === "warn" ? "bg-amber-500" : "bg-slate-700"}`}>
-            <span className="font-medium break-all">⏱ {writerNotice.text}</span>
-            <button onClick={() => writerRef.current?.retryNow()}
-              className="flex-shrink-0 text-xs border border-white/60 rounded px-2 py-1 hover:bg-white/10">지금 다시 시도</button>
-          </div>
-        )}
-        {writerState.error && (
-          <div className="px-4 py-2 text-sm flex items-center justify-between gap-3 bg-red-600 text-white">
-            <span className="font-medium break-all">✗ 사건 저장 실패({writerState.error.code || writerState.error.message}). 새로고침해 서버에 저장된 내용을 확인해 주세요.</span>
-            <button onClick={() => writerRef.current?.clearError()} className="flex-shrink-0 text-white/80 hover:text-white text-base leading-none px-1">✕</button>
-          </div>
-        )}
-        {/* 헤더 */}
-        <div style={{ background: "#0F172A" }} className="flex items-center justify-between px-4 sm:px-6 py-3">
-          <div className="flex items-center gap-3">
-            <AppLogo size={32} />
-            <span className="text-white font-bold text-base tracking-tight hidden sm:inline">법률 업무 통합</span>
-            <div className="flex items-center bg-slate-800 rounded-lg p-0.5 ml-1">
-              {[["cases", "사건"], ["journal", "업무일지"]].map(([key, label]) => (
-                <button key={key} onClick={() => { if (key !== appMode && appMode === "journal" && !confirmLeaveJournal()) return; setAppMode(key); }}
-                  className={`text-xs px-3 py-1.5 rounded-md transition-colors font-medium ${
-                    appMode === key ? "bg-indigo-500 text-white" : "text-slate-400 hover:text-white"
-                  }`}>{label}</button>
-              ))}
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {appMode === "cases" && (<>
-            <button onClick={() => setShowSearch(true)}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors">
-              <span>🔍</span> <span className="hidden sm:inline">검색</span>
+      <div className="flex h-screen overflow-hidden" style={{ background: "#F5F7FA" }}>
+        {/* 좌측 고정 네이비 사이드바 */}
+        <SidebarNav
+          activeView={navHighlight}
+          onNavigate={navigateView}
+          activeCaseCount={statusCounts["진행중"] ?? 0}
+          unconfirmedDeadlineCount={unconfirmedDeadlineCount}
+          pendingReceiptCount={financeSummary.pendingReceiptCount}
+          standaloneTodoCount={standaloneTodos.filter((t) => t && !t.done).length}
+          bridgeBatchCount={bridgeBatches.length}
+          calSyncing={calSyncing}
+          taskSyncing={taskSyncing}
+          casesSynced={casesSynced}
+          backupInfo={demoMode ? { stale: false, none: false } : backupInfo}
+          user={user}
+          demoMode={demoMode}
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+          onOpenSearch={() => setShowSearch(true)}
+          onOpenStandaloneTodos={() => setShowStandaloneTodos(true)}
+          onSyncCalendar={syncCalendar}
+          onSyncTasks={syncTasks}
+          onOpenAI={() => setShowAI(true)}
+          onOpenClaudeInbox={() => setShowClaudeInbox(true)}
+          onRunMigration={runMigration}
+          onRunExport={runExport}
+          onOpenRestore={() => openRestore()}
+          onDownloadBindings={downloadAllBindings}
+          onBulkMarkPaid={bulkMarkRetainersPaid}
+          onLogout={handleLogout}
+        />
+
+        {/* 우측 메인 콘텐츠 영역 */}
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          {/* 모바일 상단 미니 헤더 */}
+          <div className="lg:hidden flex items-center justify-between px-4 py-2.5 bg-white border-b border-slate-200 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="flex items-center gap-2 text-sm font-bold text-slate-900"
+            >
+              <span className="text-lg">☰</span>
+              <span>법률 업무 통합</span>
             </button>
-            <button onClick={() => setShowStandaloneTodos(true)}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors">
-              <span>📝</span> <span className="hidden sm:inline">일반 할 일</span>
-            </button>
-            <button onClick={syncCalendar} disabled={calSyncing || !casesSynced}
-              title={casesSynced ? "LBOX·업무 캘린더 동기화" : "서버 데이터 확인 중…"}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50">
-              <span>📅</span> <span className="hidden sm:inline">{calSyncing ? "동기화 중…" : "캘린더"}</span>
-            </button>
-            <button onClick={syncTasks} disabled={taskSyncing || !casesSynced}
-              title={casesSynced ? "Google Tasks 동기화" : "서버 데이터 확인 중…"}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50">
-              <span>📋</span> <span className="hidden sm:inline">{taskSyncing ? "동기화 중…" : "할 일"}</span>
-            </button>
-            <button onClick={() => setShowAI(true)}
-              className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1.5 rounded-lg transition-colors">
-              <span>✨</span> <span className="hidden sm:inline">AI 파싱</span>
-            </button>
-            <button onClick={() => setShowClaudeInbox(true)} disabled={!casesSynced}
-              title={casesSynced ? "Claude·에이전트가 만든 반영 블록(cm-update-v1)을 확인해 사건에 반영 (단축키: Alt+I)" : "서버 데이터 확인 중…"}
-              className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50 border ${
-                bridgeBatches.length > 0
-                  ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 font-semibold"
-                  : "text-slate-300 hover:text-white border-slate-600 hover:border-slate-400"
-              }`}>
-              <span>📨</span>
-              <span className="hidden sm:inline">Claude 반영</span>
-              {bridgeBatches.length > 0 && (
-                <span className="inline-flex items-center justify-center px-1.5 py-0.2 rounded-full bg-white text-emerald-700 text-[10px] font-bold">
-                  {bridgeBatches.length}
-                </span>
-              )}
-            </button>
-            <button onClick={() => { setEditCase(null); setShowForm(true); }}
-              className="flex items-center gap-1.5 text-xs bg-indigo-500 hover:bg-indigo-400 text-white px-3 py-1.5 rounded-lg transition-colors font-semibold">
-              <span>+</span> <span className="hidden sm:inline">새 사건</span>
-            </button>
-            <div className="relative">
-              <button onClick={() => setShowAdv(v => !v)}
-                className="relative flex items-center text-xs text-slate-300 hover:text-white border border-slate-600 hover:border-slate-400 px-2.5 py-1.5 rounded-lg transition-colors"
-                title={`고급 (구글시트 가져오기/내보내기) — ${backupAgeLabel(backupInfo)}`}>
-                ⋯
-                {backupInfo.stale && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-slate-900" aria-label="백업이 7일 넘게 없음" />}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSearch(true)}
+                className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600"
+              >
+                🔍
               </button>
-              {showAdv && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowAdv(false)} />
-                  <div className="absolute right-0 mt-1 w-52 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50">
-                    <div className="px-3 py-1 text-[10px] text-slate-400 uppercase tracking-wider">구글시트 (1회성)</div>
-                    <button onClick={() => { setShowAdv(false); runMigration(); }}
-                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
-                      title="옛 '사건진행부' 시트에서 앱에 없는 사건만 추가합니다 (내보내기 파일 복원은 '데이터 복원')"><span>📥</span> 사건진행부 가져오기</button>
-                    <button onClick={() => { setShowAdv(false); runExport(); }}
-                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"><span>📤</span> 내보내기 (사건+업무일지)</button>
-                    <div className={`px-3 pb-1.5 -mt-1 pl-8 text-[10px] ${backupInfo.stale ? "text-red-600 font-semibold" : "text-slate-400"}`}>
-                      {backupAgeLabel(backupInfo)}{backupInfo.at ? ` (${formatBackupDate(backupInfo.at)})` : ""}
-                    </div>
-                    <button onClick={() => { setShowAdv(false); openRestore(); }}
-                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
-                      title="예전 내보내기 파일과 비교해 없어진 기록·되돌아간 상태를 되살립니다"><span>🛟</span> 데이터 복원</button>
-                    <div className="px-3 py-1 mt-1 border-t border-slate-100 text-[10px] text-slate-400 uppercase tracking-wider">일괄 작업</div>
-                    <button onClick={() => { setShowAdv(false); downloadAllBindings(); }}
-                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"
-                      title="모든 사건의 ID·사건번호 목록(cm-bindings-v1)을 JSON 파일로 내려받습니다"><span>🔗</span> 전체 사건 연결목록 내려받기</button>
-                    <button onClick={() => { setShowAdv(false); bulkMarkRetainersPaid(); }}
-                      className="w-full text-left px-3 py-2 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-2"><span>💰</span> 착수금 일괄 완납처리</button>
-                  </div>
-                </>
-              )}
-            </div>
-            </>)}
-            <div className="flex items-center gap-2 ml-2 pl-2 border-l border-slate-600">
-              {!casesSynced && <span className="text-amber-300 text-[10px]" title="기기에 저장된 사본을 보여 주는 중입니다. 서버 데이터를 받으면 자동 동기화가 시작됩니다.">서버 확인 중…</span>}
-              <span className="text-slate-500 text-[10px] hidden sm:inline" title={`빌드: ${__BUILD_TIME__}`}>v{__BUILD_TIME__}</span>
-              <span className="text-slate-300 text-xs hidden sm:inline">{user.displayName}</span>
-              <button onClick={() => {
-                if (appMode === "journal" && !confirmLeaveJournal()) return;
-                if ((writerRef.current?.state().pending || 0) > 0 && !window.confirm("서버에 아직 보내지 못한 사건 저장이 있습니다. 이 기기에 보관되어 다시 로그인하면 이어서 보냅니다. 로그아웃할까요?")) return;
-                sessionStorage.removeItem("googleToken"); setGoogleToken(null); signOut(auth);
-              }}
-                className="text-xs text-slate-400 hover:text-white border border-slate-600 hover:border-slate-400 px-2.5 py-1.5 rounded-lg transition-colors">
-                로그아웃
+              <button
+                type="button"
+                onClick={() => { setEditCase(null); setShowForm(true); }}
+                className="text-xs px-3 py-1.5 rounded-lg text-white font-semibold"
+                style={{ background: "#182B49" }}
+              >
+                + 사건
               </button>
             </div>
           </div>
-        </div>
 
-        {appMode === "cases" && (<>
-        {/* 캘린더 동기화 결과 알림 */}
-        {calResult && (
-          <div className={`text-xs px-4 py-1.5 text-center font-medium ${
-            calResult.error ? "bg-red-500 text-white" : "bg-emerald-500 text-white"
-          }`}>
-            {calResult.error || `LBOX ${calResult.total}건 — 기일 ${calResult.hearings}건${calResult.newCases ? `, 신규사건 ${calResult.newCases}건` : ""}${calResult.memos ? `, 업무메모 ${calResult.memos}건` : ""}${calResult.consults ? ` · 상담 ${calResult.consults}건` : ""}${calResult.manual ? ` · 수동확인 ${calResult.manual}건` : ""}${calResult.skipped && !calResult.manual ? ` · 미매칭 ${calResult.skipped}건` : ""}`}
-          </div>
-        )}
-
-        {/* Tasks 동기화 결과 알림 */}
-        {taskResult && (
-          <div className={`text-xs px-4 py-1.5 text-center font-medium ${
-            taskResult.error ? "bg-red-500 text-white" : "bg-indigo-500 text-white"
-          }`}>
-            {taskResult.error || `할 일 ${taskResult.total}건 — 자동추가 ${taskResult.added}건${taskResult.updated ? ` · 업데이트 ${taskResult.updated}건` : ""}${taskResult.unmatched ? ` · 미매칭 ${taskResult.unmatched}건` : ""}`}
-          </div>
-        )}
-
-        {/* 다음 기일 D-day 배너 */}
-        {nextHearing && (
-          <button onClick={() => { setSelectedId(nextHearing.caseId); setActiveTab("overview"); setMobileView("detail"); }}
-            className="w-full text-left px-4 sm:px-6 py-2 flex items-center gap-3 transition-colors hover:bg-indigo-50"
-            style={{ background: nextHearing.dday <= 1 ? "#FEF2F2" : nextHearing.dday <= 3 ? "#FFFBEB" : "#EEF2FF" }}>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-              nextHearing.dday === 0 ? "bg-red-500 text-white" :
-              nextHearing.dday <= 3 ? "bg-amber-500 text-white" :
-              "bg-indigo-500 text-white"
-            }`}>{nextHearing.dday === 0 ? "오늘" : `D-${nextHearing.dday}`}</span>
-            <span className="text-sm font-medium text-slate-700 truncate">
-              {nextHearing.type} — {nextHearing.caseTitle}
-            </span>
-            <span className="text-xs text-slate-400 flex-shrink-0 ml-auto">
-              {fmtDate(nextHearing.date)}{nextHearing.time && ` ${nextHearing.time}`}
-            </span>
-          </button>
-        )}
-
-        {/* 통계 바 */}
-        <StatsBar cases={cases} standaloneTodos={standaloneTodos} journalTasks={journalTasks}
-          todayDateStr={todayStr}
-          onQuickSubmitBrief={quickSubmitBrief}
-          onOpenJournal={() => setAppMode("journal")}
-          onOpenStandaloneTodos={() => setShowStandaloneTodos(true)} onSelectCase={(caseId, tab) => {
-          setSelectedId(caseId);
-          setActiveTab(tab || "overview");
-          setMobileView("detail");
-        }} />
-        </>)}
-
-        {/* 본문 */}
-        {appMode === "journal" ? (
-          <JournalApp user={user} cases={cases} onPushTask={pushTaskToCalendar} onUpdateCase={saveCaseFromJournal} onDirtyChange={onJournalDirtyChange}
-            consultations={consultations} onSaveConsultMemo={saveConsultMemo} onCreateCaseFromConsult={createCaseFromConsult} />
-        ) : (
-        <div className="flex flex-1 min-h-0">
-          {/* 좌측 목록 */}
-          <div className={`${
-            mobileView === "list" ? "flex" : "hidden"
-          } md:flex w-full md:w-72 flex-shrink-0 bg-white border-r border-slate-100 flex-col`}>
-            <div className="p-3 border-b border-slate-100">
-              <input className="input" placeholder="사건명, 의뢰인, 사건번호 검색…"
-                value={search} onChange={e => setSearch(e.target.value)} />
+          {/* 데모 미리보기 배너 */}
+          {demoMode && (
+            <div className="px-4 py-1.5 text-xs bg-amber-50 border-b border-amber-200 text-amber-900 flex items-center justify-between gap-2 flex-shrink-0">
+              <span>
+                <strong>로컬 미리보기 모드</strong> (가상 예시 데이터로 동작 중이며 실제 Firestore에는 저장되지 않습니다)
+              </span>
+              <a href="/case-manager/" className="underline font-semibold flex-shrink-0">
+                실제 로그인 모드로 열기
+              </a>
             </div>
-            <div className="px-3 py-2 border-b border-slate-100 space-y-1.5">
-              <div className="flex gap-1 flex-wrap items-center">
-                {LIST_STATUSES.map(s => (
-                  <button key={s} onClick={() => setStatusFilter(s)}
-                    className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
-                      statusFilter === s && !searching
-                        ? "bg-slate-800 text-white border-slate-800"
-                        : "text-slate-500 border-slate-200 hover:border-slate-400"
-                    }`}>{s} {statusCounts[s] ?? 0}</button>
-                ))}
-                {searching && <span className="text-[11px] text-slate-400 ml-1">검색 중: 종결 사건 포함</span>}
-              </div>
-              <div className="flex gap-1 flex-wrap">
-                {TYPES.map(t => (
-                  <button key={t} onClick={() => setTypeFilter(t)}
-                    className={`text-xs px-2 py-0.5 rounded-full border transition-colors ${
-                      typeFilter === t
-                        ? "bg-indigo-600 text-white border-indigo-600"
-                        : "text-slate-400 border-slate-200 hover:border-indigo-300"
-                    }`}>{t}</button>
-                ))}
-              </div>
-              <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 flex-wrap">
-                <div className="flex gap-1">
-                  {CASE_SORT_OPTIONS.map(([key, label]) => (
-                    <button key={key} onClick={() => changeCaseSort(key)}
-                      className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
-                        caseSort === key
-                          ? "bg-slate-700 text-white border-slate-700"
-                          : "text-slate-400 border-slate-200 hover:border-slate-400"
-                      }`}>{label}</button>
-                  ))}
+          )}
+
+          {/* 상태 알림 배너들 */}
+          {caseSaveMsg && (
+            <div className={`px-4 py-2 text-xs flex items-center justify-between gap-3 flex-shrink-0 ${
+              caseSaveMsg.type === "ok" ? "bg-emerald-600 text-white"
+              : caseSaveMsg.type === "warn" ? "bg-amber-500 text-white"
+              : caseSaveMsg.type === "pending" ? "bg-slate-700 text-white"
+              : "bg-red-600 text-white"
+            }`}>
+              <span className="font-medium break-all">{caseSaveMsg.text}</span>
+              <button onClick={() => setCaseSaveMsg(null)} className="flex-shrink-0 text-white/80 hover:text-white text-base leading-none px-1">✕</button>
+            </div>
+          )}
+          {dayChanged && (
+            <div className="px-4 py-2 text-xs flex items-center justify-between gap-3 bg-sky-600 text-white flex-shrink-0">
+              <span className="font-medium">날짜가 바뀌었습니다. 새로고침하면 D-day와 오늘 기준이 맞춰집니다.</span>
+              <button onClick={() => window.location.reload()} className="flex-shrink-0 border border-white/60 rounded px-2 py-0.5 hover:bg-white/10">새로고침</button>
+            </div>
+          )}
+          {cleanupNotice && (
+            <div className="px-4 py-2 text-xs bg-slate-700 text-white flex-shrink-0">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <span className="font-medium">기한 지난 미완료 할 일 {(cleanupNotice.items || []).length}건을 정리했습니다.</span>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  <button onClick={() => setShowCleanupList((v) => !v)} className="border border-white/60 rounded px-2 py-0.5 hover:bg-white/10">
+                    {showCleanupList ? "목록 닫기" : "지운 목록"}
+                  </button>
+                  <button onClick={undoCleanupNotice} disabled={cleanupBusy} className="border border-white/60 rounded px-2 py-0.5 hover:bg-white/10 disabled:opacity-50">
+                    {cleanupBusy ? "되살리는 중..." : "되돌리기"}
+                  </button>
+                  <button onClick={closeCleanupNotice} disabled={cleanupBusy} className="text-white/80 hover:text-white px-1">✕</button>
                 </div>
-                <button onClick={() => setOnlyActionable((v) => !v)}
-                  title="미완료 할 일·불변기간·제출대기 서면이 있는 사건만 표시"
-                  className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
-                    onlyActionable
-                      ? "bg-amber-500 text-white border-amber-500 font-medium"
-                      : "text-slate-400 border-slate-200 hover:border-amber-300"
-                  }`}>할 일·기한만</button>
               </div>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              {filtered.length === 0 ? (
-                <div className="text-center text-slate-400 text-sm py-10">{searching ? "검색 결과 없음" : statusFilter === "종결" ? "종결 사건이 없습니다" : "진행 중 사건이 없습니다"}</div>
-              ) : (
-                filtered.map(c => (
-                  <CaseItem key={c.id} c={c} selected={selectedId === c.id}
-                    onClick={() => { setSelectedId(c.id); setActiveTab("overview"); setMobileView("detail"); }} />
-                ))
+              {showCleanupList && (
+                <ul className="mt-2 max-h-40 overflow-y-auto text-xs text-slate-200 space-y-0.5">
+                  {(cleanupNotice.items || []).map((it, i) => (
+                    <li key={i} className="break-words">
+                      {it.caseTitle} / {it.todo?.text || "(내용 없음)"} (기한 {fmtDate(it.todo?.dueDate)})
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          </div>
+          )}
+          {!cleanupNotice && overdueOnceState.phase === "running" && (
+            <div className="px-4 py-2 text-xs bg-slate-700 text-white font-medium flex-shrink-0">기한 지난 미완료 할 일을 정리하는 중...</div>
+          )}
+          {!cleanupNotice && overdueOnceState.phase === "error" && (
+            <div className="px-4 py-2 text-xs flex items-center justify-between gap-3 bg-red-600 text-white flex-shrink-0">
+              <span className="font-medium break-all">기한 지난 할 일 정리를 하지 못했습니다({overdueOnceState.message}).</span>
+              <button onClick={startOverdueOnce} className="flex-shrink-0 border border-white/60 rounded px-2 py-0.5">다시 시도</button>
+            </div>
+          )}
+          {!cleanupNotice && overdueOnceState.phase !== "running" && overdueOnceZero && (
+            <div className="px-4 py-2 text-xs flex items-center justify-between gap-3 bg-slate-700 text-white flex-shrink-0">
+              <span className="font-medium">기한 지난 할 일 정리: 지울 항목이 없습니다.</span>
+              <button onClick={closeCleanupNotice} className="text-white/80 hover:text-white px-1">✕</button>
+            </div>
+          )}
+          {showBackupNotice && (
+            <div className="px-4 py-2 text-xs flex items-center justify-between gap-3 bg-rose-600 text-white flex-wrap flex-shrink-0">
+              <span className="font-medium">
+                ⚠ {backupInfo.none ? "내보내기(백업) 기록이 없습니다." : `${backupAgeLabel(backupInfo)}입니다(${formatBackupDate(backupInfo.at)}).`} 7일이 넘었으니 내보내기로 백업해 두세요.
+              </span>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button onClick={runExport} className="border border-white/70 rounded px-2 py-0.5 hover:bg-white/10">지금 내보내기</button>
+                <button onClick={hideBackupNoticeToday} className="text-white/80 hover:text-white px-1">오늘은 닫기</button>
+              </div>
+            </div>
+          )}
+          {writerNotice && (
+            <div className={`px-4 py-2 text-xs flex items-center justify-between gap-3 text-white flex-shrink-0 ${writerNotice.tone === "warn" ? "bg-amber-500" : "bg-slate-700"}`}>
+              <span className="font-medium break-all">⏱ {writerNotice.text}</span>
+              <button onClick={() => writerRef.current?.retryNow()} className="flex-shrink-0 border border-white/60 rounded px-2 py-0.5">지금 다시 시도</button>
+            </div>
+          )}
+          {writerState.error && (
+            <div className="px-4 py-2 text-xs flex items-center justify-between gap-3 bg-red-600 text-white flex-shrink-0">
+              <span className="font-medium break-all">✗ 사건 저장 실패({writerState.error.code || writerState.error.message}).</span>
+              <button onClick={() => writerRef.current?.clearError()} className="text-white/80 hover:text-white px-1">✕</button>
+            </div>
+          )}
+          {calResult && (
+            <div className={`text-xs px-4 py-1.5 text-center font-medium flex-shrink-0 ${calResult.error ? "bg-red-500 text-white" : "bg-emerald-600 text-white"}`}>
+              {calResult.error || `LBOX ${calResult.total}건 동기화 완료 (기일 ${calResult.hearings}건${calResult.newCases ? `, 신규사건 ${calResult.newCases}건` : ""}${calResult.memos ? `, 업무메모 ${calResult.memos}건` : ""}${calResult.consults ? `, 상담 ${calResult.consults}건` : ""}${calResult.manual ? `, 수동확인 ${calResult.manual}건` : ""})`}
+            </div>
+          )}
+          {taskResult && (
+            <div className={`text-xs px-4 py-1.5 text-center font-medium flex-shrink-0 ${taskResult.error ? "bg-red-500 text-white" : "bg-indigo-600 text-white"}`}>
+              {taskResult.error || `구글 할 일 ${taskResult.total}건 동기화 (추가 ${taskResult.added}건${taskResult.updated ? `, 업데이트 ${taskResult.updated}건` : ""}${taskResult.unmatched ? `, 미매칭 ${taskResult.unmatched}건` : ""})`}
+            </div>
+          )}
 
-          {/* 우측 상세 */}
-          <div className={`${
-            mobileView === "detail" ? "flex" : "hidden"
-          } md:flex flex-1 flex-col bg-white min-w-0`}>
-            {selected ? (
-              <>
-                <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <button
-                      onClick={() => setMobileView("list")}
-                      className="md:hidden text-xs text-slate-400 hover:text-slate-600 mb-2 flex items-center gap-1"
-                    >
-                      ← 목록으로
-                    </button>
-                    <div className="flex items-center gap-2 mb-1 flex-wrap">
-                      <TypeBadge type={selected.type} />
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                        selected.status === "진행중"
-                          ? "bg-green-50 text-green-700 border border-green-200"
-                          : "bg-slate-100 text-slate-500 border border-slate-200"
-                      }`}>{selected.status}</span>
+          {/* 메인 화면 라우팅 */}
+          <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {activeView === "dashboard" && (
+              <div className="flex-1 overflow-y-auto">
+                <DashboardView
+                  cases={cases}
+                  standaloneTodos={standaloneTodos}
+                  journalTasks={journalTasks}
+                  todayDateStr={todayStr}
+                  userName={user?.displayName || "김명진 변호사"}
+                  onSelectCase={openCase}
+                  onOpenNewCase={() => { setEditCase(null); setShowForm(true); }}
+                  onNavigate={navigateView}
+                  onQuickAddTodo={quickAddDashboardTodo}
+                  onToggleTodoDone={toggleDashboardTodoDone}
+                  onQuickSubmitBrief={quickSubmitBrief}
+                  onConfirmDeadline={confirmDeadlineMemo}
+                  onOpenClientNotice={(c, h) => setClientNoticeTarget({ caseObj: c, hearing: h, kind: "hearing_scheduled" })}
+                />
+              </div>
+            )}
+
+            {activeView === "cases" && caseListMode === "table" && (
+              <div className="flex-1 overflow-y-auto">
+                <CaseListView
+                  filtered={filtered}
+                  statusFilter={statusFilter}
+                  onlyStarred={onlyStarred}
+                  typeFilter={typeFilter}
+                  caseSort={caseSort}
+                  onlyActionable={onlyActionable}
+                  search={search}
+                  statusCounts={statusCounts}
+                  starredCount={starredCount}
+                  viewMode={caseListMode}
+                  onChangeStatusFilter={setStatusFilter}
+                  onToggleOnlyStarred={setOnlyStarred}
+                  onChangeTypeFilter={setTypeFilter}
+                  onChangeCaseSort={changeCaseSort}
+                  onToggleOnlyActionable={() => setOnlyActionable((v) => !v)}
+                  onChangeSearch={setSearch}
+                  onChangeViewMode={changeCaseListMode}
+                  onSelectCase={openCase}
+                  onToggleStar={(c) => saveCase({ ...c, starred: !c.starred }, { base: c, select: false })}
+                  onOpenNewCase={() => { setEditCase(null); setShowForm(true); }}
+                />
+              </div>
+            )}
+
+            {activeView === "cases" && caseListMode === "split" && (
+              <div className="flex flex-1 min-h-0">
+                {/* 분할 보기 좌측 목록 */}
+                <div className={`${mobileView === "list" ? "flex" : "hidden"} md:flex w-full md:w-80 flex-shrink-0 bg-white border-r border-slate-200 flex-col`}>
+                  <div className="p-3 border-b border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">사건 분할 보기 ({filtered.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => changeCaseListMode("table")}
+                        className="text-[11px] px-2 py-0.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-50"
+                      >
+                        표 보기로 전환
+                      </button>
                     </div>
-                    <h2 className="text-lg font-bold text-slate-900 leading-snug">{selected.title}</h2>
-                    {selected.caseNumber && selected.caseNumber !== "—" && (
-                      <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5 flex-wrap">
-                        <span>{selected.court} · {selected.caseNumber}</span>
-                        <button
-                          onClick={() => copyCaseNumber(selected.caseNumber)}
-                          title="사건번호만 클립보드에 복사"
-                          className="text-[11px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 transition-colors">
-                          {copiedCaseNo ? "✓ 복사됨" : "번호 복사"}
-                        </button>
-                      </div>
+                    <input
+                      className="input"
+                      placeholder="사건명, 의뢰인, 사건번호 검색"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                    <div className="flex gap-1 items-center flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => { setOnlyStarred(false); setStatusFilter("진행중"); }}
+                        className={`text-[11px] px-2 py-0.5 rounded border ${!onlyStarred && statusFilter === "진행중" ? "bg-slate-900 text-white border-slate-900" : "text-slate-500 border-slate-200"}`}
+                      >
+                        진행중 {statusCounts["진행중"] ?? 0}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setStatusFilter("진행중"); setOnlyStarred(true); }}
+                        className={`text-[11px] px-2 py-0.5 rounded border ${onlyStarred ? "bg-amber-500 text-white border-amber-500" : "text-slate-500 border-slate-200"}`}
+                      >
+                        ★ {starredCount}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setOnlyStarred(false); setStatusFilter("종결"); }}
+                        className={`text-[11px] px-2 py-0.5 rounded border ${!onlyStarred && statusFilter === "종결" ? "bg-slate-900 text-white border-slate-900" : "text-slate-500 border-slate-200"}`}
+                      >
+                        종결 {statusCounts["종결"] ?? 0}
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <select
+                        className="input-sm flex-1"
+                        value={typeFilter}
+                        onChange={(e) => setTypeFilter(e.target.value)}
+                      >
+                        {TYPES.map((t) => <option key={t} value={t}>{t === "전체" ? "구분 전체" : t}</option>)}
+                      </select>
+                      <select
+                        className="input-sm"
+                        style={{ width: "86px" }}
+                        value={caseSort}
+                        onChange={(e) => changeCaseSort(e.target.value)}
+                      >
+                        {CASE_SORT_OPTIONS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-y-auto">
+                    {filtered.length === 0 ? (
+                      <div className="text-center text-slate-400 text-xs py-10">표시할 사건이 없습니다</div>
+                    ) : (
+                      filtered.map((c) => (
+                        <CaseItem
+                          key={c.id}
+                          c={c}
+                          selected={selectedId === c.id}
+                          onClick={() => { setSelectedId(c.id); setActiveTab("overview"); setMobileView("detail"); }}
+                        />
+                      ))
                     )}
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <button
-                      onClick={() => copyBindingCode(selected)}
-                      title="Claude 사건 폴더 세션에 붙여넣을 연결 코드(사건 ID·사건번호·사건명)를 복사합니다"
-                      className="btn-ghost text-xs">연결 코드 복사</button>
-                    <button
-                      onClick={() => { setEditCase(selected); setShowForm(true); }}
-                      className="btn-ghost text-xs">수정</button>
-                    <button
-                      onClick={() => {
-                        if (window.confirm(`"${selected.title}" 사건을 삭제하시겠습니까?`)) {
-                          deleteCase(selected.id);
-                        }
-                      }}
-                      className="text-xs text-red-400 hover:text-red-600 border border-red-200 hover:border-red-400 rounded-lg px-3 py-1.5 transition-colors">
-                      삭제
-                    </button>
-                  </div>
                 </div>
-                {bindingNotice && bindingNotice.caseId === selected.id && (
-                  <div className={`mx-4 sm:mx-6 mt-3 px-3 py-2 rounded-lg border text-xs ${bindingNotice.copied ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-amber-50 border-amber-200 text-amber-800"}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium">
-                        {bindingNotice.copied
-                          ? "연결 코드를 복사했습니다. Claude 사건 폴더 세션에 붙여넣으세요."
-                          : "클립보드에 복사하지 못했습니다. 아래 칸을 눌러 전체 선택한 뒤 직접 복사(Ctrl+C)해 주세요."}
-                      </span>
-                      <button onClick={() => setBindingNotice(null)} className="text-slate-400 hover:text-slate-600 text-sm leading-none px-1" title="닫기">✕</button>
-                    </div>
-                    <textarea readOnly rows={2} value={bindingNotice.code} onFocus={(e) => e.target.select()}
-                      className="mt-1.5 w-full font-mono text-[11px] text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 resize-none"
-                      aria-label="연결 코드" />
-                  </div>
-                )}
-                <div className="flex border-b border-slate-100 px-4 sm:px-6">
-                  {[["overview", "개요"], ["todos", "할 일"], ["briefs", "서면"]].map(([key, label]) => (
-                    <button key={key} onClick={() => setActiveTab(key)}
-                      className={`py-2.5 px-1 mr-5 text-sm font-medium border-b-2 transition-colors ${
-                        activeTab === key
-                          ? "border-indigo-500 text-indigo-600"
-                          : "border-transparent text-slate-400 hover:text-slate-600"
-                      }`}>{label}</button>
-                  ))}
+
+                {/* 분할 보기 우측 상세 */}
+                <div className={`${mobileView === "detail" ? "flex" : "hidden"} md:flex flex-1 min-w-0 flex-col overflow-hidden`}>
+                  <CaseDetailPanel
+                    selected={selected}
+                    activeTab={activeTab}
+                    onChangeTab={setActiveTab}
+                    showBackButton={mobileView === "detail"}
+                    onBack={() => setMobileView("list")}
+                    copiedCaseNo={copiedCaseNo}
+                    onCopyCaseNumber={copyCaseNumber}
+                    bindingNotice={bindingNotice}
+                    onCloseBindingNotice={() => setBindingNotice(null)}
+                    onCopyBindingCode={copyBindingCode}
+                    onUpdateCase={(next) => saveCase(next, { base: selected })}
+                    onEditCase={() => { setEditCase(selected); setShowForm(true); }}
+                    onDeleteCase={deleteCase}
+                    onOpenCourtSync={() => setShowCourtSync(true)}
+                    onOpenClientNotice={(c, h, kind) => setClientNoticeTarget({ caseObj: c, hearing: h, kind: kind || "hearing_scheduled" })}
+                    onPushTodo={pushTaskToCalendar}
+                  />
                 </div>
-                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
-                  {/* base: 이 화면이 보고 있던 판본 — 바뀐 부분만 서버 최신 문서에 얹는다 */}
-                  {activeTab === "overview" && <OverviewTab c={selected} onUpdate={(next) => saveCase(next, { base: selected })} />}
-                  {activeTab === "todos" && <TodosTab c={selected} onUpdate={(next) => saveCase(next, { base: selected })} onPushTodo={pushTaskToCalendar} onOpenBriefs={() => setActiveTab("briefs")} />}
-                  {activeTab === "briefs" && <BriefsTab c={selected} onUpdate={(next) => saveCase(next, { base: selected })} />}
-                </div>
-              </>
-            ) : (
-              <div className="flex-1 flex items-center justify-center text-slate-300 text-sm">
-                좌측에서 사건을 선택하세요
               </div>
             )}
-          </div>
+
+            {activeView === "caseDetail" && (
+              <CaseDetailPanel
+                selected={selected}
+                activeTab={activeTab}
+                onChangeTab={setActiveTab}
+                showBackButton
+                onBack={() => setActiveView("cases")}
+                copiedCaseNo={copiedCaseNo}
+                onCopyCaseNumber={copyCaseNumber}
+                bindingNotice={bindingNotice}
+                onCloseBindingNotice={() => setBindingNotice(null)}
+                onCopyBindingCode={copyBindingCode}
+                onUpdateCase={(next) => saveCase(next, { base: selected })}
+                onEditCase={() => { setEditCase(selected); setShowForm(true); }}
+                onDeleteCase={deleteCase}
+                onOpenCourtSync={() => setShowCourtSync(true)}
+                onOpenClientNotice={(c, h, kind) => setClientNoticeTarget({ caseObj: c, hearing: h, kind: kind || "hearing_scheduled" })}
+                onPushTodo={pushTaskToCalendar}
+              />
+            )}
+
+            {activeView === "calendar" && (
+              <div className="flex-1 overflow-y-auto">
+                <CalendarView cases={cases} todayDateStr={todayStr} onSelectCase={openCase} />
+              </div>
+            )}
+
+            {activeView === "finance" && (
+              <div className="flex-1 overflow-y-auto">
+                <FinanceView
+                  cases={cases}
+                  todayDateStr={todayStr}
+                  onSelectCase={openCase}
+                  onUpdateCase={(next, base) => saveCase(next, { base, select: false })}
+                />
+              </div>
+            )}
+
+            {activeView === "journal" && (
+              <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-white">
+                {demoMode ? (
+                  <div className="flex-1 flex items-center justify-center text-sm text-slate-500 p-8 text-center">
+                    업무일지는 실제 Google 로그인 모드에서 Firestore와 실시간 동기화됩니다.
+                  </div>
+                ) : (
+                  <JournalApp
+                    user={user}
+                    cases={cases}
+                    onPushTask={pushTaskToCalendar}
+                    onUpdateCase={saveCaseFromJournal}
+                    onDirtyChange={onJournalDirtyChange}
+                    consultations={consultations}
+                    onSaveConsultMemo={saveConsultMemo}
+                    onCreateCaseFromConsult={createCaseFromConsult}
+                  />
+                )}
+              </div>
+            )}
+          </main>
         </div>
-        )}
       </div>
+
+      {/* 모달들 */}
+      {showCourtSync && selected && (
+        <CourtSyncModal
+          caseObj={selected}
+          onApply={(nextCase) => saveCase(nextCase, { base: selected })}
+          onClose={() => setShowCourtSync(false)}
+        />
+      )}
+      {clientNoticeTarget && (
+        <ClientNoticeModal
+          caseObj={clientNoticeTarget.caseObj}
+          hearing={clientNoticeTarget.hearing}
+          initialKind={clientNoticeTarget.kind}
+          onClose={() => setClientNoticeTarget(null)}
+        />
+      )}
       {showSearch && (
         <GlobalSearch
           cases={cases}
@@ -2143,9 +2269,7 @@ export default function App() {
             setShowStandaloneTodos(true);
           }}
           onOpen={(caseId, tab) => {
-            setSelectedId(caseId);
-            setActiveTab(tab || "overview");
-            setMobileView("detail");
+            openCase(caseId, tab);
             setShowSearch(false);
           }}
         />

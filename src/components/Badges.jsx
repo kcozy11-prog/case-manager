@@ -15,7 +15,7 @@ export function DdayBadge({ dateStr, small }) {
 export function TypeBadge({ type }) {
   const s = TYPE_STYLE[type] || { badge: "bg-gray-100 text-gray-600 border-gray-200" };
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs border font-medium ${s.badge}`}>
+    <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-xs border font-medium ${s.badge}`}>
       {type}
     </span>
   );

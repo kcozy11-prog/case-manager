@@ -1,0 +1,346 @@
+import { dday, fmtDate, TYPES } from "../utils";
+import { CASE_SORT_OPTIONS, getCaseNextDeadline } from "../caseList";
+import { isDeadlineUnconfirmed, formatDotDateWithDay } from "../deadlineRules";
+import { buildCasesTableCsv } from "../calendarExport";
+import { TypeBadge } from "./Badges";
+
+function downloadTextFile(content, filename, mime = "text/csv;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function formatDdayLabel(n) {
+  if (n === null || n === undefined) return "";
+  if (n === 0) return "D-day";
+  if (n > 0) return `D-${n}`;
+  return `D+${Math.abs(n)}`;
+}
+
+export default function CaseListView({
+  filtered = [],
+  statusFilter,
+  onlyStarred,
+  typeFilter,
+  caseSort,
+  onlyActionable,
+  search,
+  statusCounts = {},
+  starredCount = 0,
+  viewMode = "table", // table | split
+  onChangeStatusFilter,
+  onToggleOnlyStarred,
+  onChangeTypeFilter,
+  onChangeCaseSort,
+  onToggleOnlyActionable,
+  onChangeSearch,
+  onChangeViewMode,
+  onSelectCase,
+  onToggleStar,
+  onOpenNewCase,
+}) {
+  const searching = search.trim().length > 0;
+
+  const handleExportCsv = () => {
+    const csv = buildCasesTableCsv(filtered);
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadTextFile(csv, `사건목록_${stamp}.csv`);
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
+      {/* 상단 제목과 액션 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">사건 목록</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            행을 누르면 사건 상세로 이동합니다. ⚠ 표시는 아직 확인 체크하지 않은 불변기간입니다.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("table")}
+              className={`px-2.5 py-1 text-xs rounded-md font-medium transition-colors ${
+                viewMode === "table" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              표 보기
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("split")}
+              className={`px-2.5 py-1 text-xs rounded-md font-medium transition-colors ${
+                viewMode === "split" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              분할 보기
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+          >
+            엑셀 내려받기
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNewCase}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white transition-colors"
+            style={{ background: "#182B49" }}
+          >
+            + 사건 등록
+          </button>
+        </div>
+      </div>
+
+      {/* 상태 탭 (진행중 / 관심사건 / 종결) */}
+      <div className="flex items-center gap-1 border-b border-slate-200">
+        {[
+          { key: "active", label: `진행중 사건 ${statusCounts["진행중"] ?? 0}`, active: !onlyStarred && statusFilter === "진행중" && !searching, onClick: () => { onToggleOnlyStarred(false); onChangeStatusFilter("진행중"); } },
+          { key: "starred", label: `관심사건 ★ ${starredCount}`, active: onlyStarred && !searching, onClick: () => { onChangeStatusFilter("진행중"); onToggleOnlyStarred(true); } },
+          { key: "closed", label: `종결 사건 ${statusCounts["종결"] ?? 0}`, active: !onlyStarred && statusFilter === "종결" && !searching, onClick: () => { onToggleOnlyStarred(false); onChangeStatusFilter("종결"); } },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={tab.onClick}
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors -mb-px ${
+              tab.active
+                ? "border-slate-900 text-slate-900"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+        {searching && (
+          <span className="ml-2 text-xs text-indigo-600 font-medium">
+            검색 결과 (종결 사건 포함)
+          </span>
+        )}
+      </div>
+
+      {/* 단일 행 필터 바 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          className="input bg-white"
+          style={{ width: "136px" }}
+          value={typeFilter}
+          onChange={(e) => onChangeTypeFilter(e.target.value)}
+          aria-label="사건구분 필터"
+        >
+          {TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t === "전체" ? "사건구분 전체" : t}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="input bg-white"
+          style={{ width: "130px" }}
+          value={caseSort}
+          onChange={(e) => onChangeCaseSort(e.target.value)}
+          aria-label="정렬 기준"
+        >
+          {CASE_SORT_OPTIONS.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={onToggleOnlyActionable}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            onlyActionable
+              ? "bg-amber-50 border-amber-400 text-amber-800"
+              : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          할 일과 기한만
+        </button>
+
+        <input
+          className="input bg-white flex-1 min-w-[200px] max-w-sm"
+          placeholder="사건번호, 사건명, 의뢰인, 재판부 검색"
+          value={search}
+          onChange={(e) => onChangeSearch(e.target.value)}
+        />
+
+        <span className="text-xs text-slate-500 ml-auto tabular-nums">
+          총 {filtered.length}건
+        </span>
+      </div>
+
+      {/* 사건 전체 폭 테이블 (흰 바탕 + 얇은 가로선, 컬러셀 없음) */}
+      <div className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
+        <table className="w-full text-left border-collapse min-w-[920px]">
+          <thead>
+            <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+              <th className="py-3 pl-4 pr-2 w-10 text-center">★</th>
+              <th className="py-3 px-2 w-24 whitespace-nowrap">구분</th>
+              <th className="py-3 px-3 w-40 whitespace-nowrap">관할기관</th>
+              <th className="py-3 px-3">사건번호와 사건명</th>
+              <th className="py-3 px-3 w-32 whitespace-nowrap">재판부/담당</th>
+              <th className="py-3 px-2 w-28 whitespace-nowrap">지위</th>
+              <th className="py-3 px-3 w-24 whitespace-nowrap">의뢰인</th>
+              <th className="py-3 px-3 w-28 whitespace-nowrap">상대방</th>
+              <th className="py-3 px-3 w-40 whitespace-nowrap">다음 기일</th>
+              <th className="py-3 pl-3 pr-4 w-40 whitespace-nowrap">다음 기한</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 text-sm">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={10} className="py-12 text-center text-sm text-slate-400">
+                  {searching
+                    ? "검색 조건에 맞는 사건이 없습니다."
+                    : onlyStarred
+                      ? "관심사건으로 표시된 사건이 없습니다."
+                      : "표시할 사건이 없습니다."}
+                </td>
+              </tr>
+            ) : (
+              filtered.map((c) => {
+                const nextHearing = (c.hearings || [])
+                  .filter((h) => h && dday(h.date) >= 0)
+                  .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
+                const nextDeadline = getCaseNextDeadline(c);
+                const dlDday = nextDeadline ? dday(nextDeadline.date) : null;
+                const dlUnconfirmed = nextDeadline ? isDeadlineUnconfirmed(nextDeadline) : false;
+                const pendingTodosCount = (c.todos || []).filter((t) => t && !t.done && !t.fromCalendar).length;
+
+                return (
+                  <tr
+                    key={c.id}
+                    onClick={() => onSelectCase(c.id, "overview")}
+                    className="hover:bg-slate-50/90 cursor-pointer transition-colors"
+                  >
+                    <td
+                      className="py-3.5 pl-4 pr-2 text-center"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStar(c);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className={`text-base leading-none transition-colors ${
+                          c.starred ? "text-amber-400" : "text-slate-300 hover:text-amber-300"
+                        }`}
+                        title={c.starred ? "관심사건 해제" : "관심사건 고정"}
+                      >
+                        ★
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-2 align-top">
+                      <TypeBadge type={c.type} />
+                      {c.status === "종결" && (
+                        <div className="mt-1 text-[10px] text-slate-400 font-medium">종결</div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-3 align-top">
+                      <div className="text-xs font-medium text-slate-700 truncate max-w-[140px]">
+                        {c.court || "—"}
+                      </div>
+                      {c.stage && c.stage !== "법원" && (
+                        <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500">
+                          {c.stage} 단계
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-3 align-top">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {c.caseNumber && c.caseNumber !== "—" && (
+                          <span className="text-xs font-bold text-slate-900 underline decoration-slate-300 underline-offset-2">
+                            {c.caseNumber}
+                          </span>
+                        )}
+                        {pendingTodosCount > 0 && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold"
+                            title={`미완료 할 일 ${pendingTodosCount}건`}
+                          >
+                            할 일 {pendingTodosCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-semibold text-slate-800 mt-0.5 leading-snug">
+                        {c.title}
+                      </div>
+                      {c.issueMemo && (
+                        <div className="text-[11px] text-slate-400 truncate max-w-[260px] mt-0.5">
+                          {c.issueMemo}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-3 align-top text-xs text-slate-600 whitespace-nowrap">
+                      {c.division || "—"}
+                    </td>
+                    <td className="py-3.5 px-2 align-top text-xs text-slate-600 whitespace-nowrap">
+                      {c.partyRole || "—"}
+                    </td>
+                    <td className="py-3.5 px-3 align-top text-xs font-medium text-slate-800 whitespace-nowrap">
+                      {c.client || "—"}
+                    </td>
+                    <td className="py-3.5 px-3 align-top text-xs text-slate-600 whitespace-nowrap">
+                      {c.opponent || "—"}
+                    </td>
+                    <td className="py-3.5 px-3 align-top">
+                      {nextHearing ? (
+                        <div>
+                          <div className="text-xs font-medium text-slate-800 tabular-nums">
+                            {fmtDate(nextHearing.date)}{nextHearing.time ? ` ${nextHearing.time}` : ""}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-[140px]">
+                            {nextHearing.type}
+                            {nextHearing.result ? ` (${nextHearing.result})` : ""}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-300">—</span>
+                      )}
+                    </td>
+                    <td className="py-3.5 pl-3 pr-4 align-top">
+                      {nextDeadline ? (
+                        <div>
+                          <div
+                            className={`text-xs font-bold tabular-nums whitespace-nowrap flex items-center gap-1 ${
+                              dlDday !== null && dlDday <= 3 ? "text-rose-600" : "text-amber-600"
+                            }`}
+                          >
+                            <span className="whitespace-nowrap">{formatDdayLabel(dlDday)}</span>
+                            <span className="font-normal text-slate-400 whitespace-nowrap">
+                              {formatDotDateWithDay(nextDeadline.date).slice(5)}
+                            </span>
+                            {dlUnconfirmed && <span title="담당 변호사 미확인">⚠</span>}
+                          </div>
+                          <div className="text-[11px] text-slate-600 truncate max-w-[155px] mt-0.5">
+                            {nextDeadline.title}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-300">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

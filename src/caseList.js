@@ -74,18 +74,19 @@ function sortCaseGroup(arr, sort = "default", today = "") {
 export function matchesCaseSearch(c, query = "") {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return true;
-  return [c?.title, c?.client, c?.opponent, c?.caseNumber]
+  return [c?.title, c?.client, c?.opponent, c?.caseNumber, c?.court, c?.division, c?.opponentCounsel, c?.receiptNumber]
     .some((v) => typeof v === "string" && v.toLowerCase().includes(q));
 }
 
 export function filterCaseList(
   cases = [],
-  { search = "", status = "진행중", type = "전체", sort = "default", onlyActionable = false, today = "" } = {},
+  { search = "", status = "진행중", type = "전체", sort = "default", onlyActionable = false, onlyStarred = false, today = "" } = {},
 ) {
   const q = String(search || "").trim();
   const list = (Array.isArray(cases) ? cases : []).filter((c) => {
     if (!c) return false;
     if (type && type !== "전체" && c.type !== type) return false;
+    if (onlyStarred && !c.starred) return false;
     if (q) return matchesCaseSearch(c, q);
     const statusMatch = status === CLOSED_STATUS ? isClosedCase(c) : !isClosedCase(c);
     if (!statusMatch) return false;
@@ -103,6 +104,10 @@ export function countCasesByListStatus(cases = []) {
   const list = Array.isArray(cases) ? cases : [];
   const closed = list.filter((c) => isClosedCase(c)).length;
   return { 진행중: list.length - closed, 종결: closed };
+}
+
+export function countStarredCases(cases = []) {
+  return (Array.isArray(cases) ? cases : []).filter((c) => c && !isClosedCase(c) && Boolean(c.starred)).length;
 }
 
 // 처음 열 때 오른쪽에 보여 줄 사건: 진행 중 사건이 있으면 그 첫 사건.

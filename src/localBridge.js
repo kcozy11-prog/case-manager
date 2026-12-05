@@ -84,6 +84,7 @@ export function buildBridgeSnapshot({ cases = [], standaloneTodos = [], journalT
         date: m.date,
         time: "",
         dday: diffDaysStr(m.date, today),
+        confirmed: m.confirmed !== false,
       });
     }
 
@@ -202,7 +203,7 @@ export function buildBridgeSnapshot({ cases = [], standaloneTodos = [], journalT
         .map((h) => ({ id: h.id, date: h.date, time: h.time || "", type: h.type || "" })),
       deadlines: (c.memos || [])
         .filter((m) => m && m.category === "불변기간" && !m.checked)
-        .map((m) => ({ id: m.id, title: m.title || "", date: m.date || "" })),
+        .map((m) => ({ id: m.id, title: m.title || "", date: m.date || "", confirmed: m.confirmed !== false })),
       pendingBriefs: (c.briefs || [])
         .filter((b) => b && b.status !== "submitted")
         .map((b) => ({ id: b.id, title: b.title || "", preparedDate: b.preparedDate || "" })),

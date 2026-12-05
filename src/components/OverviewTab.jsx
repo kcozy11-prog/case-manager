@@ -1,24 +1,27 @@
-import { useState } from "react";
-import { dday, fmtDate, fmtMoney, todayStr, addDays, MEMO_CATEGORIES, MEMO_CAT_STYLE } from "../utils";
+import { useState, useEffect, useRef } from "react";
+import { dday, fmtDate, fmtMoney, todayStr, STAGES } from "../utils";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE, TIMELINE_ACTIVITY_TYPES, setTimelineActivityType, collectTimelineActivityTypes } from "../timelineActivity";
 import { DdayBadge } from "./Badges";
 import { hearingMemoText, setHearingMemo } from "../hearingUtils";
+import {
+  DEADLINE_RULES,
+  calculateStatutoryDeadline,
+  formatDotDateWithDay,
+  getDeadlineRule,
+  isDeadlineUnconfirmed,
+} from "../deadlineRules";
+import { buildAppealDeadlineFromHearing } from "../courtSync";
 
-function InfoCard({ label, value, sub }) {
-  return (
-    <div className="bg-slate-50 rounded-lg px-3 py-2.5 border border-slate-100">
-      <div className="text-xs text-slate-400 mb-0.5">{label}</div>
-      <div className="text-sm font-semibold text-slate-800">{value || "—"}</div>
-      {sub && <div className="text-xs text-slate-500 mt-0.5">{sub}</div>}
-    </div>
-  );
-}
+const RULE_GROUPS = ["민사", "강제집행", "가사", "행정", "형사", "회생/파산"];
 
-function Section({ title, children }) {
+function DetailRow({ label, value, sub }) {
   return (
-    <div>
-      <div className="text-xs font-semibold text-slate-400 uppercase tracking-widest mb-2">{title}</div>
-      {children}
+    <div className="flex items-start justify-between gap-3 py-1.5 text-xs border-b border-slate-100 last:border-b-0">
+      <span className="text-slate-400 flex-shrink-0 w-20">{label}</span>
+      <div className="text-right min-w-0 flex-1">
+        <div className="text-slate-800 font-medium break-words">{value || "—"}</div>
+        {sub && <div className="text-[11px] text-slate-400 mt-0.5 break-words">{sub}</div>}
+      </div>
     </div>
   );
 }
@@ -28,6 +31,7 @@ function HearingRow({
   upcoming,
   onDelete,
   onAddDeadline,
+  onOpenNotice,
   editingMemo,
   onStartMemo,
   onChangeMemo,
@@ -38,63 +42,114 @@ function HearingRow({
   const memo = hearingMemoText(h);
   const isEditingMemo = editingMemo !== null;
   return (
-    <div className={`rounded-lg px-3 py-2 ${
-      upcoming ? "bg-indigo-50 border border-indigo-100" : "bg-slate-50"
-    }`}>
-      <div className="flex items-center justify-between gap-3">
+    <div
+      className={`rounded-lg px-3.5 py-2.5 border ${
+        upcoming ? "bg-sky-50/40 border-sky-200/80" : "bg-slate-50/70 border-slate-200/70"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
           <DdayBadge dateStr={h.date} small />
           <div className="min-w-0">
-            <div className="text-sm font-medium text-slate-700">
-              {h.type}
-              {h.fromCalendar && <span className="ml-1.5 text-[10px] px-1 py-0.5 rounded bg-indigo-100 text-indigo-500 font-medium">LBOX</span>}
+            <div className="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
+              <span>{formatDotDateWithDay(h.date)}</span>
+              {h.time && <span className="text-indigo-600 font-semibold tabular-nums">{h.time}</span>}
+              <span>{h.type}</span>
+              {h.fromCalendar && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-600 font-medium">LBOX</span>
+              )}
+              {h.source === "courtSync" && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-medium">법원</span>
+              )}
             </div>
-            {h.result && <div className="text-xs text-slate-400 truncate">{h.result}</div>}
+            {h.result && <div className="text-xs text-slate-500 mt-0.5 truncate">{h.result}</div>}
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-shrink-0">
-          {isJudgment && onAddDeadline && (
-            <button onClick={(e) => { e.stopPropagation(); onAddDeadline(h); }}
-              className="text-[11px] text-rose-500 hover:text-rose-700 border border-rose-200 hover:border-rose-400 rounded px-1.5 py-0.5 transition-colors"
-              title="이 선고 기준 상소기한을 불변기간으로 추가 (기산점·기간은 직접 확인)">↪ 상소기한</button>
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {onOpenNotice && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onOpenNotice(h); }}
+              className="text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-400 bg-white rounded px-2 py-0.5 transition-colors"
+              title="이 기일 기준 의뢰인 안내 초안 작성"
+            >
+              의뢰인 안내
+            </button>
           )}
-          <button onClick={(e) => { e.stopPropagation(); onStartMemo(h); }}
-            className={`text-[11px] border rounded px-1.5 py-0.5 transition-colors ${
-              memo ? "text-indigo-500 border-indigo-200 hover:border-indigo-400" : "text-slate-400 border-slate-200 hover:text-indigo-500 hover:border-indigo-300"
+          {isJudgment && onAddDeadline && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onAddDeadline(h); }}
+              className="text-[11px] text-rose-600 hover:text-rose-800 border border-rose-200 hover:border-rose-400 bg-white rounded px-2 py-0.5 transition-colors"
+              title="법정 규칙과 공휴일을 반영해 상소기한 계산 추가"
+            >
+              ↪ 상소기한 계산
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onStartMemo(h); }}
+            className={`text-[11px] border rounded px-2 py-0.5 bg-white transition-colors ${
+              memo
+                ? "text-indigo-600 border-indigo-200 hover:border-indigo-400"
+                : "text-slate-500 border-slate-200 hover:text-indigo-600 hover:border-indigo-300"
             }`}
-            title={memo ? "기일 메모 수정" : "기일 메모 추가"}>{memo ? "메모 수정" : "+ 메모"}</button>
-          <div className="text-xs text-slate-500">
-            {fmtDate(h.date)}{h.time && <span className="ml-1 text-indigo-500 font-medium">{h.time}</span>}
-          </div>
-          <button onClick={(e) => { e.stopPropagation(); onDelete(h.id); }}
-            className="text-xs text-red-300 hover:text-red-500 transition-colors" title="기일 삭제">✕</button>
+          >
+            {memo ? "메모 수정" : "+ 메모"}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onDelete(h.id); }}
+            className="text-xs text-slate-300 hover:text-rose-500 px-1 transition-colors"
+            title="기일 삭제"
+          >
+            ✕
+          </button>
         </div>
       </div>
       {isEditingMemo ? (
         <div className="mt-2 space-y-1.5 pl-9">
-          <textarea className="input-sm w-full min-h-[64px] text-xs"
-            placeholder="기일 메모 입력..."
+          <textarea
+            className="input-sm w-full min-h-[64px] text-xs"
+            placeholder="기일 진행 메모를 입력하세요..."
             value={editingMemo}
-            onChange={e => onChangeMemo(e.target.value)}
-            onKeyDown={e => { if (e.key === "Escape") onCancelMemo(); }}
-            autoFocus />
+            onChange={(e) => onChangeMemo(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") onCancelMemo(); }}
+            autoFocus
+          />
           <div className="flex justify-end gap-2">
-            <button onClick={onCancelMemo} className="text-xs text-slate-400 hover:text-slate-600 px-1">취소</button>
-            <button onClick={() => onSaveMemo(h.id)} className="btn-primary text-xs px-2 py-1">메모 저장</button>
+            <button type="button" onClick={onCancelMemo} className="text-xs text-slate-400 hover:text-slate-600 px-1">취소</button>
+            <button type="button" onClick={() => onSaveMemo(h.id)} className="btn-primary text-xs px-2.5 py-1">메모 저장</button>
           </div>
         </div>
       ) : (
-        memo && <div className="mt-2 ml-9 text-xs text-slate-500 whitespace-pre-wrap leading-relaxed bg-white/70 border border-slate-100 rounded-md px-2 py-1.5">{memo}</div>
+        memo && (
+          <div className="mt-2 ml-9 text-xs text-slate-600 whitespace-pre-wrap leading-relaxed bg-white border border-slate-100 rounded-md px-2.5 py-1.5">
+            {memo}
+          </div>
+        )
       )}
     </div>
   );
 }
 
-export default function OverviewTab({ c, onUpdate }) {
-  const [memoTab, setMemoTab] = useState("전체");
-  const [expandedMemos, setExpandedMemos] = useState(new Set());
-  const [showMemoForm, setShowMemoForm] = useState(false);
-  const [newMemo, setNewMemo] = useState({ category: "일반메모", title: "", content: "" });
+export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClientNotice, onEditCase }) {
+  // ── 불변기간 규칙 계산기 상태 ──
+  const [ruleId, setRuleId] = useState("manual");
+  const [baseDate, setBaseDate] = useState(todayStr);
+  const [customDays, setCustomDays] = useState("");
+  const [zeroHour, setZeroHour] = useState(false);
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualDueDate, setManualDueDate] = useState("");
+  const [showCompletedDeadlines, setShowCompletedDeadlines] = useState(false);
+
+  // ── 기일 추가 상태 ──
+  const HEARING_TYPES = ["변론기일", "변론준비기일", "조정기일", "심문기일", "공판기일", "선고기일", "직접 입력"];
+  const [newHearing, setNewHearing] = useState({ type: "변론기일", customType: "", date: "", time: "", result: "" });
+  const [editingHearingMemoId, setEditingHearingMemoId] = useState(null);
+  const [editingHearingMemo, setEditingHearingMemo] = useState("");
+
+  // ── 진행경과 상태 ──
   const [newTimeline, setNewTimeline] = useState("");
   const [newTimelineDetail, setNewTimelineDetail] = useState("");
   const [newTimelineActivityType, setNewTimelineActivityType] = useState(DEFAULT_TIMELINE_ACTIVITY_TYPE);
@@ -106,599 +161,955 @@ export default function OverviewTab({ c, onUpdate }) {
   const [editingTimelineDetailId, setEditingTimelineDetailId] = useState(null);
   const [editingTimelineDetail, setEditingTimelineDetail] = useState("");
   const [editingTimelineTypeId, setEditingTimelineTypeId] = useState(null);
-  const [timelineFilter, setTimelineFilter] = useState("all"); // all | untyped | <activityType>
-  const [editingMemoDate, setEditingMemoDate] = useState("");
-  const [editingMemoId, setEditingMemoId] = useState(null);
-  const [editingMemoFullId, setEditingMemoFullId] = useState(null);
-  const [editingMemoData, setEditingMemoData] = useState({});
-  const [editingHearingMemoId, setEditingHearingMemoId] = useState(null);
-  const [editingHearingMemo, setEditingHearingMemo] = useState("");
+  const [timelineFilter, setTimelineFilter] = useState("all");
 
-  const addTimeline = () => {
-    if (!newTimeline.trim()) return;
-    onUpdate({ ...c, timeline: [...(c.timeline || []), {
-      id: Date.now(),
-      date: newTimelineDate || todayStr,
-      content: newTimeline.trim(),
-      detail: newTimelineDetail.trim(),
-      activityType: newTimelineActivityType,
-    }] });
-    setNewTimeline("");
-    setNewTimelineDetail("");
-    setNewTimelineActivityType(DEFAULT_TIMELINE_ACTIVITY_TYPE);
-    setNewTimelineDate(todayStr);
+  // ── 우측 패널: 재판부와 쟁점 메모 버퍼링 (IME 한글 조합 안전) ──
+  const [divisionDraft, setDivisionDraft] = useState(c.division || "");
+  const [issueMemoDraft, setIssueMemoDraft] = useState(c.issueMemo || "");
+  const [savedMemoFlash, setSavedMemoFlash] = useState(false);
+  const prevCaseIdRef = useRef(c.id);
+
+  useEffect(() => {
+    if (prevCaseIdRef.current !== c.id) {
+      prevCaseIdRef.current = c.id;
+      setDivisionDraft(c.division || "");
+      setIssueMemoDraft(c.issueMemo || "");
+      setSavedMemoFlash(false);
+    }
+  }, [c.id, c.division, c.issueMemo]);
+
+  const saveQuickSideInfo = () => {
+    onUpdate({ ...c, division: divisionDraft.trim(), issueMemo: issueMemoDraft });
+    setSavedMemoFlash(true);
+    setTimeout(() => setSavedMemoFlash(false), 1800);
   };
 
-  const deleteHearing = (id) => {
-    onUpdate({ ...c, hearings: (c.hearings || []).filter(h => h.id !== id) });
+  // ── 규칙 계산 미리보기 ──
+  const selectedRule = ruleId !== "manual" ? getDeadlineRule(ruleId) : null;
+  const parsedCustomDays = Number(customDays) > 0 ? Math.floor(Number(customDays)) : null;
+  const calculatedPreview = selectedRule && baseDate
+    ? calculateStatutoryDeadline({ ruleId, baseDate, zeroHour, customDays: parsedCustomDays })
+    : null;
+
+  const addDeadline = () => {
+    if (selectedRule && calculatedPreview) {
+      const title = manualTitle.trim() || calculatedPreview.title;
+      onUpdate({
+        ...c,
+        memos: [
+          ...(c.memos || []),
+          {
+            id: Date.now(),
+            category: "불변기간",
+            title,
+            content: calculatedPreview.formula,
+            date: calculatedPreview.dueDate,
+            checked: false,
+            confirmed: false,
+            ruleId: calculatedPreview.ruleId,
+            baseDate: calculatedPreview.baseDate,
+            zeroHour: calculatedPreview.zeroHour,
+            basis: calculatedPreview.basis,
+            formula: calculatedPreview.formula,
+          },
+        ],
+      });
+      setManualTitle("");
+      setCustomDays("");
+      setZeroHour(false);
+      return;
+    }
+
+    if (!manualTitle.trim() || !manualDueDate) return;
+    onUpdate({
+      ...c,
+      memos: [
+        ...(c.memos || []),
+        {
+          id: Date.now(),
+          category: "불변기간",
+          title: manualTitle.trim(),
+          content: "",
+          date: manualDueDate,
+          checked: false,
+          confirmed: true,
+        },
+      ],
+    });
+    setManualTitle("");
+    setManualDueDate("");
   };
 
-  // ── 기일 직접 추가 ── (LBOX 캘린더 동기화 없이도 변론기일 등을 수기로 등록)
-  const HEARING_TYPES = ["변론기일", "변론준비기일", "조정기일", "심문기일", "공판기일", "선고기일", "직접 입력"];
-  const [newHearing, setNewHearing] = useState({ type: "변론기일", customType: "", date: "", time: "" });
+  const toggleDeadlineConfirm = (id) => {
+    onUpdate({
+      ...c,
+      memos: (c.memos || []).map((m) =>
+        m && m.id === id
+          ? {
+              ...m,
+              confirmed: m.confirmed === false ? true : false,
+              confirmedAt: m.confirmed === false ? new Date().toISOString() : "",
+            }
+          : m,
+      ),
+    });
+  };
+
+  const toggleDeadlineDone = (id) => {
+    onUpdate({
+      ...c,
+      memos: (c.memos || []).map((m) => (m && m.id === id ? { ...m, checked: !m.checked } : m)),
+    });
+  };
+
+  const deleteDeadline = (id) => {
+    onUpdate({ ...c, memos: (c.memos || []).filter((m) => m && m.id !== id) });
+  };
+
+  const addAppealDeadline = (h) => {
+    const calc = buildAppealDeadlineFromHearing(c, h);
+    if (!calc) return;
+    onUpdate({
+      ...c,
+      memos: [
+        ...(c.memos || []),
+        {
+          id: Date.now(),
+          category: "불변기간",
+          title: calc.title,
+          content: `${calc.formula} (선고일 기준 추정, 민사 등은 송달일로 기산일 조정 필요)`,
+          date: calc.dueDate,
+          checked: false,
+          confirmed: false,
+          ruleId: calc.ruleId,
+          baseDate: calc.baseDate,
+          basis: calc.basis,
+          formula: calc.formula,
+        },
+      ],
+    });
+  };
+
+  // ── 기일 핸들러 ──
   const newHearingType = newHearing.type === "직접 입력" ? newHearing.customType.trim() : newHearing.type;
   const addHearing = () => {
     if (!newHearing.date || !newHearingType) return;
-    onUpdate({ ...c, hearings: [...(c.hearings || []), {
-      id: Date.now(), date: newHearing.date, time: newHearing.time, type: newHearingType, result: "",
-    }] });
-    setNewHearing({ type: "변론기일", customType: "", date: "", time: "" });
+    onUpdate({
+      ...c,
+      hearings: [
+        ...(c.hearings || []),
+        {
+          id: Date.now(),
+          date: newHearing.date,
+          time: newHearing.time,
+          type: newHearingType,
+          result: newHearing.result.trim(),
+        },
+      ],
+    });
+    setNewHearing({ type: "변론기일", customType: "", date: "", time: "", result: "" });
   };
-
-  const startEditHearingMemo = (h) => {
-    setEditingHearingMemoId(h.id);
-    setEditingHearingMemo(hearingMemoText(h));
-  };
-
+  const deleteHearing = (id) => onUpdate({ ...c, hearings: (c.hearings || []).filter((h) => h.id !== id) });
+  const startEditHearingMemo = (h) => { setEditingHearingMemoId(h.id); setEditingHearingMemo(hearingMemoText(h)); };
   const saveHearingMemo = (id) => {
     onUpdate({ ...c, hearings: setHearingMemo(c.hearings || [], id, editingHearingMemo) });
     setEditingHearingMemoId(null);
     setEditingHearingMemo("");
   };
+  const cancelHearingMemo = () => { setEditingHearingMemoId(null); setEditingHearingMemo(""); };
 
-  const cancelHearingMemo = () => {
-    setEditingHearingMemoId(null);
-    setEditingHearingMemo("");
+  // ── 진행경과 핸들러 ──
+  const addTimeline = () => {
+    if (!newTimeline.trim()) return;
+    onUpdate({
+      ...c,
+      timeline: [
+        ...(c.timeline || []),
+        {
+          id: Date.now(),
+          date: newTimelineDate || todayStr,
+          content: newTimeline.trim(),
+          detail: newTimelineDetail.trim(),
+          activityType: newTimelineActivityType,
+        },
+      ],
+    });
+    setNewTimeline("");
+    setNewTimelineDetail("");
+    setNewTimelineActivityType(DEFAULT_TIMELINE_ACTIVITY_TYPE);
+    setNewTimelineDate(todayStr);
   };
-
-  // ── 기한(불변기간) 일급 입력 ── (저장은 메모 category="불변기간" 으로 → 대시보드 호환)
-  const [newDeadline, setNewDeadline] = useState({ title: "", date: "" });
-  const addDeadline = () => {
-    if (!newDeadline.title.trim() || !newDeadline.date) return;
-    onUpdate({ ...c, memos: [...(c.memos || []), {
-      id: Date.now(), category: "불변기간", title: newDeadline.title.trim(),
-      content: "", date: newDeadline.date, checked: false,
-    }] });
-    setNewDeadline({ title: "", date: "" });
-  };
-
-  // 선고 기일 → 상소기한 자동 제안 (형사 7일 / 그 외 14일, 기산점·기간은 사용자 확인)
-  const addAppealDeadline = (h) => {
-    const isCriminal = /형사/.test(c.type || "");
-    const days = isCriminal ? 7 : 14;
-    const date = addDays(new Date(h.date), days);
-    onUpdate({ ...c, memos: [...(c.memos || []), {
-      id: Date.now(), category: "불변기간",
-      title: isCriminal ? "상소기간 만료(형사 7일)" : "항소기간 만료(민사 2주)",
-      content: `※ ${fmtDate(h.date)} ${h.type} 기준 추정. 기산점(송달/선고)·기간을 직접 확인하세요.`,
-      date, checked: false,
-    }] });
-  };
-
   const updateTimelineDate = (id, newDate) => {
-    onUpdate({ ...c, timeline: (c.timeline || []).map(t => t.id === id ? { ...t, date: newDate } : t) });
+    onUpdate({ ...c, timeline: (c.timeline || []).map((t) => (t.id === id ? { ...t, date: newDate } : t)) });
     setEditingTimelineId(null);
   };
-
   const saveTimelineContent = (id) => {
-    onUpdate({ ...c, timeline: (c.timeline || []).map(t => t.id === id ? { ...t, content: editingTimelineContent } : t) });
+    onUpdate({ ...c, timeline: (c.timeline || []).map((t) => (t.id === id ? { ...t, content: editingTimelineContent } : t)) });
     setEditingTimelineContentId(null);
   };
-
   const saveTimelineDetail = (id) => {
-    onUpdate({ ...c, timeline: (c.timeline || []).map(t => t.id === id ? { ...t, detail: editingTimelineDetail } : t) });
+    onUpdate({ ...c, timeline: (c.timeline || []).map((t) => (t.id === id ? { ...t, detail: editingTimelineDetail } : t)) });
     setEditingTimelineDetailId(null);
   };
-
-  const deleteTimeline = (id) => {
-    onUpdate({ ...c, timeline: (c.timeline || []).filter(t => t.id !== id) });
-  };
-
-  // 진행경과 유형 직접 지정·변경 (자동 생성된 기록, 유형 없는 기존 기록 포함)
+  const deleteTimeline = (id) => onUpdate({ ...c, timeline: (c.timeline || []).filter((t) => t.id !== id) });
   const updateTimelineActivityType = (id, activityType) => {
     onUpdate({ ...c, timeline: setTimelineActivityType(c.timeline || [], id, activityType) });
     setEditingTimelineTypeId(null);
   };
 
-  const startEditMemo = (m) => {
-    setEditingMemoFullId(m.id);
-    setEditingMemoData({ category: m.category, title: m.title, content: m.content || "" });
-  };
+  // 파생 데이터
+  const activeDeadlines = (c.memos || [])
+    .filter((m) => m && m.category === "불변기간" && !m.checked)
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const completedDeadlines = (c.memos || [])
+    .filter((m) => m && m.category === "불변기간" && m.checked)
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
-  const saveMemoFull = (id) => {
-    onUpdate({ ...c, memos: memos.map(m => m.id === id ? { ...m, ...editingMemoData } : m) });
-    setEditingMemoFullId(null);
-  };
-
-  const updateMemoDate = (id, newDate) => {
-    onUpdate({ ...c, memos: (c.memos || []).map(m => m.id === id ? { ...m, date: newDate } : m) });
-    setEditingMemoId(null);
-  };
-
-  const memos = c.memos || [];
   const hearings = c.hearings || [];
+  const upcomingHearings = [...hearings]
+    .filter((h) => dday(h.date) >= 0)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const pastHearings = [...hearings]
+    .filter((h) => dday(h.date) < 0)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
   const timeline = c.timeline || [];
   const usedTimelineTypes = collectTimelineActivityTypes(timeline);
-  const filterActive = timelineFilter !== "all"
-    && (timelineFilter === "untyped" ? usedTimelineTypes.hasUntyped : usedTimelineTypes.types.some((t) => t.value === timelineFilter));
+  const filterActive =
+    timelineFilter !== "all" &&
+    (timelineFilter === "untyped"
+      ? usedTimelineTypes.hasUntyped
+      : usedTimelineTypes.types.some((t) => t.value === timelineFilter));
   const visibleTimeline = [...timeline]
     .filter((t) => {
       if (!filterActive) return true;
       if (timelineFilter === "untyped") return !getTimelineActivity(t.activityType);
       return t.activityType === timelineFilter;
     })
-    .sort((a, b) => new Date(b.date) - new Date(a.date));
-  const filteredMemos = memoTab === "전체" ? memos : memos.filter(m => m.category === memoTab);
-  const sortedMemos = [...filteredMemos].sort((a, b) => new Date(b.date) - new Date(a.date));
-  // 하단 기존 메모 섹션은 상세 진행경과로 역할을 넘기고 화면에서는 숨긴다.
-  // 데이터는 그대로 보존되어 불변기간/자동 메모 등 기존 기능과 호환된다.
-  const showLegacyMemoSection = false;
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
-  const toggleMemo = (id) => {
-    setExpandedMemos(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
-
-  const addMemo = () => {
-    if (!newMemo.title.trim()) return;
-    onUpdate({ ...c, memos: [...memos, { id: Date.now(), ...newMemo, date: todayStr }] });
-    setNewMemo({ category: "일반메모", title: "", content: "" });
-    setShowMemoForm(false);
-  };
-
-  const deleteMemo = (id) => {
-    onUpdate({ ...c, memos: memos.filter(m => m.id !== id) });
-  };
-
-  const toggleMemoCheck = (id) => {
-    onUpdate({ ...c, memos: memos.map(m => m.id === id ? { ...m, checked: !m.checked } : m) });
-  };
-
-  const upcomingHearings = [...hearings]
-    .filter(h => dday(h.date) >= 0)
-    .sort((a, b) => new Date(a.date) - new Date(b.date));
-  const pastHearings = [...hearings]
-    .filter(h => dday(h.date) < 0)
-    .sort((a, b) => new Date(b.date) - new Date(a.date));
+  const retainerDue = Math.max(0, (Number(c.retainer?.amount) || 0) - (Number(c.retainer?.paidAmount) || 0));
 
   return (
-    <div className="space-y-5">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <InfoCard label="의뢰인" value={c.client} sub={c.clientContact} />
-        <InfoCard label="상대방" value={c.opponent} />
-        <InfoCard label="관할 기관" value={c.court} sub={c.caseNumber ? `사건번호: ${c.caseNumber}` : ""} />
-        <InfoCard label="담당자" value={c.manager}
-          sub={[c.managerOrg, c.managerContact].filter(Boolean).join(" · ")} />
-      </div>
-
-      {c.status === "종결" && (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs px-2 py-0.5 rounded-full bg-slate-700 text-white font-medium">종결</span>
-            {c.closeResult && <span className="text-sm font-semibold text-slate-800">{c.closeResult}</span>}
-            {c.closedDate && <span className="text-xs text-slate-500">확정 {fmtDate(c.closedDate)}</span>}
-          </div>
-          {c.closeReason && <div className="text-xs text-slate-500 mt-1">{c.closeReason}</div>}
-        </div>
-      )}
-
-      <Section title="선임약정 · 정산">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <div className="text-xs text-slate-400 mb-0.5">착수금</div>
-            <div className="text-sm font-semibold text-slate-800">{fmtMoney(c.retainer?.amount)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-400 mb-0.5">입금액</div>
-            <div className="text-sm text-slate-700">{fmtMoney(c.retainer?.paidAmount)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-400 mb-0.5">미수금</div>
-            {(() => {
-              const due = Math.max(0, (Number(c.retainer?.amount) || 0) - (Number(c.retainer?.paidAmount) || 0));
-              return <div className={`text-sm font-semibold ${due > 0 ? "text-rose-600" : "text-emerald-600"}`}>{due > 0 ? fmtMoney(due) : "완납"}</div>;
-            })()}
-          </div>
-          <div>
-            <div className="text-xs text-slate-400 mb-0.5">수임일</div>
-            <div className="text-sm text-slate-700">{fmtDate(c.retainer?.date)}</div>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
-          <div>
-            <div className="text-xs text-slate-400 mb-0.5">성공보수 조건</div>
-            <div className="text-sm text-slate-700">{c.retainer?.successFee || "—"}</div>
-            {c.retainer?.successFeeAmount > 0 && (
-              <div className="text-xs text-slate-400">약정 {fmtMoney(c.retainer.successFeeAmount)}</div>
-            )}
-          </div>
-          {c.retainer?.successFeeCollected > 0 && (
-            <div>
-              <div className="text-xs text-slate-400 mb-0.5">성공보수 수금</div>
-              <div className="text-sm text-emerald-600 font-semibold">{fmtMoney(c.retainer.successFeeCollected)}</div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* ── 좌측 주 작업 영역 (8 cols) ── */}
+      <div className="lg:col-span-8 space-y-5 min-w-0">
+        {c.status === "종결" && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-white font-semibold">종결</span>
+              {c.closeResult && <span className="text-sm font-bold text-slate-800">{c.closeResult}</span>}
+              {c.closedDate && <span className="text-xs text-slate-500">확정 {fmtDate(c.closedDate)}</span>}
             </div>
-          )}
-        </div>
-      </Section>
+            {c.closeReason && <div className="text-xs text-slate-500 mt-1">{c.closeReason}</div>}
+          </div>
+        )}
 
-      <Section title="기한 (불변기간)">
-        <div className="flex gap-2 mb-2">
-          <input className="input-sm flex-1" placeholder="기한 내용 (예: 항소장 제출)"
-            value={newDeadline.title} onChange={e => setNewDeadline(p => ({ ...p, title: e.target.value }))}
-            onKeyDown={e => { if (e.key === "Enter") addDeadline(); }} />
-          <input className="input-sm" style={{ width: "140px" }} type="date"
-            value={newDeadline.date} onChange={e => setNewDeadline(p => ({ ...p, date: e.target.value }))} />
-          <button onClick={addDeadline} disabled={!newDeadline.title.trim() || !newDeadline.date}
-            className="btn-primary text-xs px-3 py-1 disabled:opacity-40">추가</button>
-        </div>
-        {(() => {
-          const dls = (c.memos || []).filter(m => m.category === "불변기간" && !m.checked)
-            .sort((a, b) => new Date(a.date) - new Date(b.date));
-          if (dls.length === 0) return <div className="text-sm text-slate-400 italic">임박한 기한이 없습니다.</div>;
-          return (
-            <div className="space-y-1.5">
-              {dls.map(m => {
+        {/* 1. 불변기간 카드 */}
+        <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900">기한 (불변기간)</h3>
+            <span className="text-[11px] text-slate-400">자동 계산 결과는 변호사 확인 체크로 확정</span>
+          </div>
+
+          {activeDeadlines.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">등록된 임박 기한이 없습니다.</div>
+          ) : (
+            <div className="space-y-2.5">
+              {activeDeadlines.map((m) => {
                 const d = dday(m.date);
-                const tone = d <= 0 ? "border-red-300 bg-red-50" : d <= 3 ? "border-rose-200 bg-rose-50/40" : d <= 7 ? "border-amber-200 bg-amber-50/30" : "border-slate-200 bg-slate-50";
+                const unconfirmed = isDeadlineUnconfirmed(m);
+                const urgentBorder =
+                  d !== null && d <= 0
+                    ? "border-l-4 border-l-rose-600 border-slate-200"
+                    : d !== null && d <= 7
+                      ? "border-l-4 border-l-rose-400 border-slate-200"
+                      : "border-l-4 border-l-amber-400 border-slate-200";
+                const dLabel = d === null ? "" : d === 0 ? "D-day" : d > 0 ? `D-${d}` : `D+${Math.abs(d)}`;
+
                 return (
-                  <div key={m.id} className={`flex items-center gap-3 rounded-lg px-3 py-2 border ${tone}`}>
-                    <button onClick={() => toggleMemoCheck(m.id)}
-                      className="flex-shrink-0 w-4 h-4 rounded border-2 border-rose-300 hover:bg-rose-400 hover:text-white" title="완료 표시" />
-                    <DdayBadge dateStr={m.date} small />
-                    <span className="text-sm font-medium text-slate-700 flex-1 min-w-0 truncate">{m.title}</span>
-                    <span className="text-xs text-slate-500 flex-shrink-0">{fmtDate(m.date)}</span>
+                  <div key={m.id} className={`rounded-lg border ${urgentBorder} bg-white p-3.5 space-y-2`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="font-bold text-sm text-slate-900">{m.title}</div>
+                      <div className={`text-xs font-bold tabular-nums flex-shrink-0 ${d !== null && d <= 3 ? "text-rose-600" : "text-amber-700"}`}>
+                        {dLabel} ({formatDotDateWithDay(m.date)})
+                      </div>
+                    </div>
+
+                    {(m.formula || m.content) && (
+                      <div className="text-xs text-slate-600 bg-slate-50 rounded-md px-3 py-2 leading-relaxed">
+                        {m.formula || m.content}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                      {unconfirmed ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleDeadlineConfirm(m.id)}
+                          className="text-xs font-semibold px-3 py-1 rounded-md text-white transition-colors"
+                          style={{ background: "#182B49" }}
+                        >
+                          ⚠ 확인 체크
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => toggleDeadlineConfirm(m.id)}
+                          className="text-xs px-2.5 py-1 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors"
+                          title="미확인 상태로 되돌리기"
+                        >
+                          ✓ 확인 완료
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleDeadlineDone(m.id)}
+                        className="text-xs px-2.5 py-1 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors"
+                      >
+                        완료 처리
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteDeadline(m.id)}
+                        className="text-xs px-2.5 py-1 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 transition-colors"
+                      >
+                        삭제
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
-          );
-        })()}
-      </Section>
-
-      <Section title="기일">
-        <div className="flex gap-2 mb-2 flex-wrap">
-          <select className="input-sm" style={{ width: "118px" }} value={newHearing.type}
-            onChange={e => setNewHearing(p => ({ ...p, type: e.target.value }))} aria-label="기일 유형">
-            {HEARING_TYPES.map(t => <option key={t}>{t}</option>)}
-          </select>
-          {newHearing.type === "직접 입력" && (
-            <input className="input-sm" style={{ width: "110px" }} placeholder="유형 입력"
-              value={newHearing.customType} onChange={e => setNewHearing(p => ({ ...p, customType: e.target.value }))} />
           )}
-          <input className="input-sm" style={{ width: "140px" }} type="date" value={newHearing.date}
-            onChange={e => setNewHearing(p => ({ ...p, date: e.target.value }))} />
-          <input className="input-sm" style={{ width: "100px" }} type="time" value={newHearing.time}
-            onChange={e => setNewHearing(p => ({ ...p, time: e.target.value }))} title="시각 (선택)" />
-          <button onClick={addHearing} disabled={!newHearing.date || !newHearingType}
-            className="btn-primary text-xs px-3 py-1 disabled:opacity-40">추가</button>
-        </div>
-        {hearings.length === 0 ? (
-          <div className="text-sm text-slate-400 italic">등록된 기일이 없습니다. 위에서 유형과 날짜를 골라 추가하세요.</div>
-        ) : (
-          <div className="space-y-1.5">
-            {upcomingHearings.length > 0 && (
-              <>
-                <div className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-1">예정</div>
-                {upcomingHearings.map(h => (
-                  <HearingRow
-                    key={h.id}
-                    h={h}
-                    upcoming
-                    onDelete={deleteHearing}
-                    onAddDeadline={addAppealDeadline}
-                    editingMemo={editingHearingMemoId === h.id ? editingHearingMemo : null}
-                    onStartMemo={startEditHearingMemo}
-                    onChangeMemo={setEditingHearingMemo}
-                    onSaveMemo={saveHearingMemo}
-                    onCancelMemo={cancelHearingMemo}
-                  />
-                ))}
-              </>
-            )}
-            {pastHearings.length > 0 && (
-              <>
-                <div className="text-xs font-medium text-slate-400 uppercase tracking-wide mt-2 mb-1">지난 기일</div>
-                {pastHearings.map(h => (
-                  <HearingRow
-                    key={h.id}
-                    h={h}
-                    onDelete={deleteHearing}
-                    onAddDeadline={addAppealDeadline}
-                    editingMemo={editingHearingMemoId === h.id ? editingHearingMemo : null}
-                    onStartMemo={startEditHearingMemo}
-                    onChangeMemo={setEditingHearingMemo}
-                    onSaveMemo={saveHearingMemo}
-                    onCancelMemo={cancelHearingMemo}
-                  />
-                ))}
-              </>
-            )}
-          </div>
-        )}
-      </Section>
 
-      <Section title="진행경과">
-        {/* 빠른 입력 */}
-        <div className="mb-3 space-y-2 rounded-xl border border-slate-100 bg-slate-50/60 p-3">
-          <div className="flex gap-2 flex-wrap">
-            <input type="date" className="input-sm" style={{ width: "130px" }} value={newTimelineDate}
-              onChange={e => setNewTimelineDate(e.target.value)} />
-            <select className="input-sm" style={{ width: "108px" }} value={newTimelineActivityType}
-              onChange={e => setNewTimelineActivityType(e.target.value)} aria-label="진행경과 유형">
-              {TIMELINE_ACTIVITY_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
-            </select>
-            <input className="input-sm flex-1 min-w-[180px]" placeholder="경과 한줄 입력..." value={newTimeline}
-              onChange={e => setNewTimeline(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter") addTimeline(); }} />
-            <button onClick={addTimeline} disabled={!newTimeline.trim()}
-              className="btn-primary text-xs px-3 py-1 disabled:opacity-40">추가</button>
-          </div>
-          <textarea className="input-sm w-full min-h-[58px] text-xs" placeholder="상세 메모 (상담 내용, 다음 액션, 증거/서류 확인사항 등)"
-            value={newTimelineDetail} onChange={e => setNewTimelineDetail(e.target.value)} />
-        </div>
-        {/* 유형 필터 — 기록된 유형만 칩으로 표시 (유형은 배지를 눌러 언제든 변경 가능) */}
-        {(usedTimelineTypes.types.length > 0 || usedTimelineTypes.hasUntyped) && (
-          <div className="flex gap-1 mb-2 flex-wrap items-center">
-            <button onClick={() => setTimelineFilter("all")}
-              className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${
-                !filterActive ? "bg-slate-800 text-white border-slate-800" : "text-slate-500 border-slate-200 hover:border-slate-400"
-              }`}>전체 {timeline.length}</button>
-            {usedTimelineTypes.types.map((type) => {
-              const count = timeline.filter((t) => t.activityType === type.value).length;
-              return (
-                <button key={type.value} onClick={() => setTimelineFilter(timelineFilter === type.value ? "all" : type.value)}
-                  className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${
-                    timelineFilter === type.value ? "bg-slate-800 text-white border-slate-800" : `${type.className} hover:opacity-80`
-                  }`}>{type.label} {count}</button>
-              );
-            })}
-            {usedTimelineTypes.hasUntyped && (
-              <button onClick={() => setTimelineFilter(timelineFilter === "untyped" ? "all" : "untyped")}
-                className={`text-[11px] px-2 py-0.5 rounded-full border border-dashed transition-colors ${
-                  timelineFilter === "untyped" ? "bg-slate-800 text-white border-slate-800" : "text-slate-400 border-slate-300 hover:border-slate-400"
-                }`}>미분류 {timeline.filter((t) => !getTimelineActivity(t.activityType)).length}</button>
-            )}
-          </div>
-        )}
-        {timeline.length === 0 ? (
-          <div className="text-sm text-slate-400 italic">등록된 경과가 없습니다.</div>
-        ) : visibleTimeline.length === 0 ? (
-          <div className="text-sm text-slate-400 italic">해당 유형의 경과가 없습니다.</div>
-        ) : (
-          <div className="relative pl-4">
-            <div className="absolute left-1.5 top-0 bottom-0 w-px bg-slate-200" />
-            {visibleTimeline.map((t) => {
-              const activity = getTimelineActivity(t.activityType);
-              const typeBadge = editingTimelineTypeId === t.id ? (
-                <select
-                  className="input-sm"
-                  style={{ width: "auto", fontSize: "11px", padding: "1px 6px" }}
-                  value={activity ? t.activityType : ""}
-                  onChange={(e) => updateTimelineActivityType(t.id, e.target.value)}
-                  onBlur={() => setEditingTimelineTypeId(null)}
-                  onKeyDown={(e) => { if (e.key === "Escape") setEditingTimelineTypeId(null); }}
-                  aria-label="진행경과 유형 변경"
-                  autoFocus>
-                  <option value="">미분류</option>
-                  {TIMELINE_ACTIVITY_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
-                </select>
+          {/* 규칙 기반 기한 추가 */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-700">기한 추가 (25개 법정 규칙 자동 계산)</div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <select
+                className="input sm:col-span-5"
+                value={ruleId}
+                onChange={(e) => setRuleId(e.target.value)}
+                aria-label="불변기간 규칙 선택"
+              >
+                <option value="manual">규칙 없이 직접 입력</option>
+                {RULE_GROUPS.map((grp) => (
+                  <optgroup key={grp} label={grp}>
+                    {DEADLINE_RULES.filter((r) => r.category === grp).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label} ({r.periodLabel})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              {selectedRule ? (
+                <>
+                  <input
+                    type="date"
+                    className="input sm:col-span-4"
+                    value={baseDate}
+                    onChange={(e) => setBaseDate(e.target.value)}
+                    title={`기산일 (${selectedRule.triggerLabel})`}
+                  />
+                  <input
+                    type="number"
+                    min="1"
+                    className="input sm:col-span-3"
+                    placeholder={`기본 ${selectedRule.periodLabel}`}
+                    value={customDays}
+                    onChange={(e) => setCustomDays(e.target.value)}
+                    title="기간 일수를 직접 바꿀 때만 입력"
+                  />
+                </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditingTimelineTypeId(t.id)}
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium transition-opacity hover:opacity-70 ${
-                    activity ? activity.className : "border-dashed text-slate-400 border-slate-300"
-                  }`}
-                  title="유형 변경">
-                  {activity ? activity.label : "유형 지정"}
-                </button>
-              );
-              return (
-              <div key={t.id} className="relative mb-3 last:mb-0">
-                <div className="absolute -left-2.5 top-1.5 w-2 h-2 rounded-full bg-indigo-400 border-2 border-white" />
-                <div className="flex items-center justify-between gap-1.5 mb-0.5">
-                  <div className="flex items-center gap-1.5">
-                    {editingTimelineId === t.id ? (
-                      <input type="date" className="input-sm" style={{ width: "130px", fontSize: "11px" }}
-                        value={editingTimelineDate}
-                        onChange={e => setEditingTimelineDate(e.target.value)}
-                        onBlur={() => updateTimelineDate(t.id, editingTimelineDate)}
-                        onKeyDown={e => { if (e.key === "Enter") updateTimelineDate(t.id, editingTimelineDate); if (e.key === "Escape") setEditingTimelineId(null); }}
-                        autoFocus />
-                    ) : (
-                      <button className="text-xs text-slate-400 hover:text-indigo-500 transition-colors"
-                        onClick={() => { setEditingTimelineId(t.id); setEditingTimelineDate(t.date); }}
-                        title="날짜 수정">{fmtDate(t.date)}</button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => { setEditingTimelineContentId(t.id); setEditingTimelineContent(t.content); }}
-                      className="text-xs text-slate-300 hover:text-indigo-500 transition-colors" title="내용 수정">✎</button>
-                    <button onClick={() => { setEditingTimelineDetailId(t.id); setEditingTimelineDetail(t.detail || ""); }}
-                      className={`text-xs transition-colors ${t.detail ? "text-indigo-400 hover:text-indigo-600" : "text-slate-300 hover:text-indigo-500"}`}
-                      title={t.detail ? "상세메모 수정" : "상세메모 추가"}>상세</button>
-                    <button onClick={() => deleteTimeline(t.id)}
-                      className="text-xs text-slate-300 hover:text-red-500 transition-colors" title="삭제">✕</button>
-                  </div>
-                </div>
-                {editingTimelineContentId === t.id ? (
-                  <div className="flex gap-1.5">
-                    <input className="input-sm flex-1 text-sm"
-                      value={editingTimelineContent}
-                      onChange={e => setEditingTimelineContent(e.target.value)}
-                      onKeyDown={e => { if (e.key === "Enter") saveTimelineContent(t.id); if (e.key === "Escape") setEditingTimelineContentId(null); }}
-                      autoFocus />
-                    <button onClick={() => saveTimelineContent(t.id)} className="btn-primary text-xs px-2 py-1">저장</button>
-                    <button onClick={() => setEditingTimelineContentId(null)} className="text-xs text-slate-400 hover:text-slate-600 px-1">취소</button>
-                  </div>
-                ) : (
-                  <div className="text-sm text-slate-700 flex items-center gap-1.5 flex-wrap">
-                    {typeBadge}
-                    <span>{t.content}</span>
-                  </div>
+                <>
+                  <input
+                    className="input sm:col-span-4"
+                    placeholder="기한 이름 (예: 준비서면 제출)"
+                    value={manualTitle}
+                    onChange={(e) => setManualTitle(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") addDeadline(); }}
+                  />
+                  <input
+                    type="date"
+                    className="input sm:col-span-3"
+                    value={manualDueDate}
+                    onChange={(e) => setManualDueDate(e.target.value)}
+                  />
+                </>
+              )}
+            </div>
+
+            {selectedRule && (
+              <div className="space-y-2">
+                {selectedRule.allowZeroHour && (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={zeroHour}
+                      onChange={(e) => setZeroHour(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>기산일 0시 도달(전자송달 간주 등)이면 체크 (초일 산입)</span>
+                  </label>
                 )}
-                {editingTimelineDetailId === t.id ? (
-                  <div className="mt-1 space-y-1">
-                    <textarea className="input-sm w-full min-h-[64px] text-xs"
-                      value={editingTimelineDetail}
-                      onChange={e => setEditingTimelineDetail(e.target.value)}
-                      onKeyDown={e => { if (e.key === "Escape") setEditingTimelineDetailId(null); }}
-                      autoFocus />
-                    <div className="flex justify-end gap-2">
-                      <button onClick={() => setEditingTimelineDetailId(null)} className="text-xs text-slate-400 hover:text-slate-600 px-1">취소</button>
-                      <button onClick={() => saveTimelineDetail(t.id)} className="btn-primary text-xs px-2 py-1">상세 저장</button>
-                    </div>
+
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                  <input
+                    className="input flex-1"
+                    placeholder={`기한 이름 (비우면 "${selectedRule.label}" 적용)`}
+                    value={manualTitle}
+                    onChange={(e) => setManualTitle(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={addDeadline}
+                    disabled={!calculatedPreview}
+                    className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-40 flex-shrink-0"
+                    style={{ background: "#182B49" }}
+                  >
+                    계산 결과 추가
+                  </button>
+                </div>
+
+                {calculatedPreview && (
+                  <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="font-bold text-rose-600 mr-2">
+                      예상 마감 {formatDotDateWithDay(calculatedPreview.dueDate)}
+                    </span>
+                    <span className="text-slate-500">{calculatedPreview.formula}</span>
                   </div>
-                ) : (
-                  t.detail && <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap leading-relaxed bg-slate-50 border border-slate-100 rounded-md px-2 py-1.5">{t.detail}</div>
                 )}
               </div>
-              );
-            })}
-          </div>
-        )}
-      </Section>
+            )}
 
-      {showLegacyMemoSection && (
-      <Section title="메모">
-        <div className="flex gap-1 mb-3 flex-wrap">
-          {["전체", ...MEMO_CATEGORIES].map(cat => (
-            <button key={cat} onClick={() => setMemoTab(cat)}
-              className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
-                memoTab === cat
-                  ? "bg-slate-800 text-white border-slate-800"
-                  : "text-slate-500 border-slate-200 hover:border-slate-400"
-              }`}>{cat}</button>
-          ))}
-        </div>
-
-        {sortedMemos.length === 0 ? (
-          <div className="text-sm text-slate-400 italic">메모가 없습니다.</div>
-        ) : (
-          <div className="space-y-2">
-            {sortedMemos.map(m => {
-              const deadlineDday = m.category === "불변기간" ? dday(m.date) : null;
-              const urgentBorder = m.category === "불변기간" && !m.checked && deadlineDday !== null
-                ? (deadlineDday <= 0 ? "border-red-300 bg-red-50/50" : deadlineDday <= 3 ? "border-rose-200 bg-rose-50/30" : deadlineDday <= 7 ? "border-amber-200" : "border-slate-200")
-                : "border-slate-200";
-              return (
-              <div key={m.id} className={`border rounded-lg overflow-hidden ${urgentBorder}`}>
-                <div
-                  className="flex items-center justify-between px-3 py-2.5 cursor-pointer hover:bg-slate-50 transition-colors"
-                  onClick={() => toggleMemo(m.id)}
+            {!selectedRule && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={addDeadline}
+                  disabled={!manualTitle.trim() || !manualDueDate}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-40"
+                  style={{ background: "#182B49" }}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {m.category === "불변기간" && (
-                      <button onClick={(e) => { e.stopPropagation(); toggleMemoCheck(m.id); }}
-                        className={`flex-shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center transition-colors ${
-                          m.checked ? "bg-rose-400 border-rose-400 text-white" : "border-rose-300 hover:border-rose-500"
-                        }`}>
-                        {m.checked && <span className="text-white text-xs leading-none">✓</span>}
+                  직접 추가
+                </button>
+              </div>
+            )}
+          </div>
+
+          {completedDeadlines.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowCompletedDeadlines((v) => !v)}
+                className="text-xs text-slate-400 hover:text-slate-600"
+              >
+                {showCompletedDeadlines ? "▼" : "▶"} 완료 처리된 기한 {completedDeadlines.length}건
+              </button>
+              {showCompletedDeadlines && (
+                <div className="mt-2 space-y-1.5">
+                  {completedDeadlines.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between text-xs text-slate-400 px-2.5 py-1.5 rounded bg-slate-50">
+                      <span className="line-through truncate">{m.title} ({fmtDate(m.date)})</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleDeadlineDone(m.id)}
+                        className="text-indigo-500 hover:underline ml-2 flex-shrink-0"
+                      >
+                        복원
                       </button>
-                    )}
-                    {m.category === "불변기간" && !m.checked && deadlineDday !== null && (
-                      <DdayBadge dateStr={m.date} small />
-                    )}
-                    <span className={`text-xs px-1.5 py-0.5 rounded border flex-shrink-0 ${MEMO_CAT_STYLE[m.category] || MEMO_CAT_STYLE["일반메모"]}`}>
-                      {m.category}
-                    </span>
-                    <span className={`text-sm font-medium truncate ${m.category === "불변기간" && m.checked ? "line-through text-slate-400" : "text-slate-700"}`}>{m.title}</span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    {editingMemoId === m.id ? (
-                      <input type="date" className="input-sm" style={{ width: "130px", fontSize: "11px" }}
-                        value={editingMemoDate}
-                        onClick={e => e.stopPropagation()}
-                        onChange={e => setEditingMemoDate(e.target.value)}
-                        onBlur={() => updateMemoDate(m.id, editingMemoDate)}
-                        onKeyDown={e => { if (e.key === "Enter") updateMemoDate(m.id, editingMemoDate); if (e.key === "Escape") setEditingMemoId(null); }}
-                        autoFocus />
-                    ) : (
-                      <button className="text-xs text-slate-400 hover:text-indigo-500 transition-colors"
-                        onClick={e => { e.stopPropagation(); setEditingMemoId(m.id); setEditingMemoDate(m.date); }}
-                        title="날짜 수정">{fmtDate(m.date)}</button>
-                    )}
-                    <span className="text-xs text-slate-300">{expandedMemos.has(m.id) ? "▲" : "▼"}</span>
-                  </div>
+                    </div>
+                  ))}
                 </div>
-                {expandedMemos.has(m.id) && (
-                  <div className="px-3 py-2.5 border-t border-slate-100 bg-slate-50">
-                    {editingMemoFullId === m.id ? (
-                      <div className="space-y-2">
-                        <div className="flex gap-2">
-                          <select className="input-sm" style={{ width: "auto" }} value={editingMemoData.category}
-                            onChange={e => setEditingMemoData(p => ({ ...p, category: e.target.value }))}>
-                            {MEMO_CATEGORIES.map(cat => <option key={cat}>{cat}</option>)}
-                          </select>
-                          <input className="input-sm flex-1" placeholder="제목 *" value={editingMemoData.title}
-                            onChange={e => setEditingMemoData(p => ({ ...p, title: e.target.value }))} />
-                        </div>
-                        <textarea className="input-sm w-full resize-none" rows={4}
-                          value={editingMemoData.content}
-                          onChange={e => setEditingMemoData(p => ({ ...p, content: e.target.value }))} />
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 2. 기일 카드 */}
+        <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+          <h3 className="text-base font-bold text-slate-900">기일</h3>
+
+          <div className="flex gap-2 flex-wrap">
+            <select
+              className="input-sm"
+              style={{ width: "118px" }}
+              value={newHearing.type}
+              onChange={(e) => setNewHearing((p) => ({ ...p, type: e.target.value }))}
+              aria-label="기일 유형"
+            >
+              {HEARING_TYPES.map((t) => <option key={t}>{t}</option>)}
+            </select>
+            {newHearing.type === "직접 입력" && (
+              <input
+                className="input-sm"
+                style={{ width: "110px" }}
+                placeholder="유형 입력"
+                value={newHearing.customType}
+                onChange={(e) => setNewHearing((p) => ({ ...p, customType: e.target.value }))}
+              />
+            )}
+            <input
+              className="input-sm"
+              style={{ width: "136px" }}
+              type="date"
+              value={newHearing.date}
+              onChange={(e) => setNewHearing((p) => ({ ...p, date: e.target.value }))}
+            />
+            <input
+              className="input-sm"
+              style={{ width: "96px" }}
+              type="time"
+              value={newHearing.time}
+              onChange={(e) => setNewHearing((p) => ({ ...p, time: e.target.value }))}
+            />
+            <input
+              className="input-sm flex-1 min-w-[120px]"
+              placeholder="법정/장소 (선택)"
+              value={newHearing.result}
+              onChange={(e) => setNewHearing((p) => ({ ...p, result: e.target.value }))}
+            />
+            <button
+              type="button"
+              onClick={addHearing}
+              disabled={!newHearing.date || !newHearingType}
+              className="px-3.5 py-1 rounded-lg text-xs font-semibold text-white disabled:opacity-40"
+              style={{ background: "#182B49" }}
+            >
+              추가
+            </button>
+          </div>
+
+          {hearings.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">등록된 기일이 없습니다.</div>
+          ) : (
+            <div className="space-y-2">
+              {upcomingHearings.length > 0 && (
+                <>
+                  <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide">예정 기일</div>
+                  {upcomingHearings.map((h) => (
+                    <HearingRow
+                      key={h.id}
+                      h={h}
+                      upcoming
+                      onDelete={deleteHearing}
+                      onAddDeadline={addAppealDeadline}
+                      onOpenNotice={onOpenClientNotice ? (hr) => onOpenClientNotice(c, hr) : null}
+                      editingMemo={editingHearingMemoId === h.id ? editingHearingMemo : null}
+                      onStartMemo={startEditHearingMemo}
+                      onChangeMemo={setEditingHearingMemo}
+                      onSaveMemo={saveHearingMemo}
+                      onCancelMemo={cancelHearingMemo}
+                    />
+                  ))}
+                </>
+              )}
+              {pastHearings.length > 0 && (
+                <>
+                  <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide pt-2">지난 기일</div>
+                  {pastHearings.map((h) => (
+                    <HearingRow
+                      key={h.id}
+                      h={h}
+                      onDelete={deleteHearing}
+                      onAddDeadline={addAppealDeadline}
+                      onOpenNotice={onOpenClientNotice ? (hr) => onOpenClientNotice(c, hr, "hearing_result") : null}
+                      editingMemo={editingHearingMemoId === h.id ? editingHearingMemo : null}
+                      onStartMemo={startEditHearingMemo}
+                      onChangeMemo={setEditingHearingMemo}
+                      onSaveMemo={saveHearingMemo}
+                      onCancelMemo={cancelHearingMemo}
+                    />
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 3. 진행경과 카드 */}
+        <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">진행경과</h3>
+              {c.courtSyncedAt && (
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  나의사건검색 마지막 반영: {new Date(c.courtSyncedAt).toLocaleString("ko-KR")}
+                </div>
+              )}
+            </div>
+            {onOpenCourtSync && (
+              <button
+                type="button"
+                onClick={onOpenCourtSync}
+                className="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-200 hover:border-slate-400 text-slate-700 bg-white transition-colors"
+              >
+                나의사건검색 표 붙여넣기
+              </button>
+            )}
+          </div>
+
+          {/* 빠른 입력 */}
+          <div className="space-y-2 rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+            <div className="flex gap-2 flex-wrap">
+              <input
+                type="date"
+                className="input-sm"
+                style={{ width: "130px" }}
+                value={newTimelineDate}
+                onChange={(e) => setNewTimelineDate(e.target.value)}
+              />
+              <select
+                className="input-sm"
+                style={{ width: "108px" }}
+                value={newTimelineActivityType}
+                onChange={(e) => setNewTimelineActivityType(e.target.value)}
+                aria-label="진행경과 유형"
+              >
+                {TIMELINE_ACTIVITY_TYPES.map((type) => (
+                  <option key={type.value} value={type.value}>{type.label}</option>
+                ))}
+              </select>
+              <input
+                className="input-sm flex-1 min-w-[180px]"
+                placeholder="경과 한줄 입력..."
+                value={newTimeline}
+                onChange={(e) => setNewTimeline(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") addTimeline(); }}
+              />
+              <button
+                type="button"
+                onClick={addTimeline}
+                disabled={!newTimeline.trim()}
+                className="px-3.5 py-1 rounded-lg text-xs font-semibold text-white disabled:opacity-40"
+                style={{ background: "#182B49" }}
+              >
+                추가
+              </button>
+            </div>
+            <textarea
+              className="input-sm w-full min-h-[54px] text-xs"
+              placeholder="상세 메모 (상담 내용, 송달 결과, 다음 액션 등)"
+              value={newTimelineDetail}
+              onChange={(e) => setNewTimelineDetail(e.target.value)}
+            />
+          </div>
+
+          {/* 유형 필터 */}
+          {(usedTimelineTypes.types.length > 0 || usedTimelineTypes.hasUntyped) && (
+            <div className="flex gap-1.5 flex-wrap items-center">
+              <button
+                type="button"
+                onClick={() => setTimelineFilter("all")}
+                className={`text-[11px] px-2.5 py-0.5 rounded-full border transition-colors ${
+                  !filterActive ? "bg-slate-900 text-white border-slate-900" : "text-slate-500 border-slate-200 hover:border-slate-400"
+                }`}
+              >
+                전체 {timeline.length}
+              </button>
+              {usedTimelineTypes.types.map((type) => {
+                const count = timeline.filter((t) => t.activityType === type.value).length;
+                return (
+                  <button
+                    key={type.value}
+                    type="button"
+                    onClick={() => setTimelineFilter(timelineFilter === type.value ? "all" : type.value)}
+                    className={`text-[11px] px-2.5 py-0.5 rounded-full border transition-colors ${
+                      timelineFilter === type.value ? "bg-slate-900 text-white border-slate-900" : `${type.className} hover:opacity-80`
+                    }`}
+                  >
+                    {type.label} {count}
+                  </button>
+                );
+              })}
+              {usedTimelineTypes.hasUntyped && (
+                <button
+                  type="button"
+                  onClick={() => setTimelineFilter(timelineFilter === "untyped" ? "all" : "untyped")}
+                  className={`text-[11px] px-2.5 py-0.5 rounded-full border border-dashed transition-colors ${
+                    timelineFilter === "untyped" ? "bg-slate-900 text-white border-slate-900" : "text-slate-400 border-slate-300"
+                  }`}
+                >
+                  미분류 {timeline.filter((t) => !getTimelineActivity(t.activityType)).length}
+                </button>
+              )}
+            </div>
+          )}
+
+          {timeline.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">등록된 경과가 없습니다.</div>
+          ) : visibleTimeline.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">해당 유형의 경과가 없습니다.</div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {visibleTimeline.map((t) => {
+                const activity = getTimelineActivity(t.activityType);
+                const typeBadge = editingTimelineTypeId === t.id ? (
+                  <select
+                    className="input-sm"
+                    style={{ width: "auto", fontSize: "11px", padding: "1px 6px" }}
+                    value={activity ? t.activityType : ""}
+                    onChange={(e) => updateTimelineActivityType(t.id, e.target.value)}
+                    onBlur={() => setEditingTimelineTypeId(null)}
+                    autoFocus
+                  >
+                    <option value="">미분류</option>
+                    {TIMELINE_ACTIVITY_TYPES.map((type) => (
+                      <option key={type.value} value={type.value}>{type.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingTimelineTypeId(t.id)}
+                    className={`text-[10px] px-1.5 py-0.5 rounded border font-medium transition-opacity hover:opacity-75 ${
+                      activity ? activity.className : "border-dashed text-slate-400 border-slate-300"
+                    }`}
+                    title="유형 변경"
+                  >
+                    {activity ? activity.label : "유형"}
+                  </button>
+                );
+
+                return (
+                  <div key={t.id} className="py-2.5">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center gap-2">
+                        {editingTimelineId === t.id ? (
+                          <input
+                            type="date"
+                            className="input-sm"
+                            style={{ width: "130px", fontSize: "11px" }}
+                            value={editingTimelineDate}
+                            onChange={(e) => setEditingTimelineDate(e.target.value)}
+                            onBlur={() => updateTimelineDate(t.id, editingTimelineDate)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") updateTimelineDate(t.id, editingTimelineDate);
+                              if (e.key === "Escape") setEditingTimelineId(null);
+                            }}
+                            autoFocus
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="text-xs text-slate-400 hover:text-indigo-600 tabular-nums"
+                            onClick={() => { setEditingTimelineId(t.id); setEditingTimelineDate(t.date); }}
+                            title="날짜 수정"
+                          >
+                            {fmtDate(t.date)}
+                          </button>
+                        )}
+                        {typeBadge}
+                        {t.source === "courtSync" && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">법원</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setEditingTimelineContentId(t.id); setEditingTimelineContent(t.content); }}
+                          className="text-xs text-slate-300 hover:text-indigo-600"
+                          title="내용 수정"
+                        >
+                          ✎
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setEditingTimelineDetailId(t.id); setEditingTimelineDetail(t.detail || ""); }}
+                          className={`text-xs ${t.detail ? "text-indigo-500 hover:text-indigo-700" : "text-slate-300 hover:text-indigo-600"}`}
+                        >
+                          상세
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteTimeline(t.id)}
+                          className="text-xs text-slate-300 hover:text-rose-500"
+                          title="삭제"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+
+                    {editingTimelineContentId === t.id ? (
+                      <div className="flex gap-1.5">
+                        <input
+                          className="input-sm flex-1 text-sm"
+                          value={editingTimelineContent}
+                          onChange={(e) => setEditingTimelineContent(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") saveTimelineContent(t.id);
+                            if (e.key === "Escape") setEditingTimelineContentId(null);
+                          }}
+                          autoFocus
+                        />
+                        <button type="button" onClick={() => saveTimelineContent(t.id)} className="btn-primary text-xs px-2.5 py-1">저장</button>
+                        <button type="button" onClick={() => setEditingTimelineContentId(null)} className="text-xs text-slate-400 px-1">취소</button>
+                      </div>
+                    ) : (
+                      <div className="text-sm text-slate-800">{t.content}</div>
+                    )}
+
+                    {editingTimelineDetailId === t.id ? (
+                      <div className="mt-1.5 space-y-1">
+                        <textarea
+                          className="input-sm w-full min-h-[64px] text-xs"
+                          value={editingTimelineDetail}
+                          onChange={(e) => setEditingTimelineDetail(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Escape") setEditingTimelineDetailId(null); }}
+                          autoFocus
+                        />
                         <div className="flex justify-end gap-2">
-                          <button onClick={() => setEditingMemoFullId(null)}
-                            className="text-xs text-slate-400 hover:text-slate-600 px-2 py-1">취소</button>
-                          <button onClick={() => saveMemoFull(m.id)}
-                            className="btn-primary text-xs px-3 py-1">저장</button>
+                          <button type="button" onClick={() => setEditingTimelineDetailId(null)} className="text-xs text-slate-400 px-1">취소</button>
+                          <button type="button" onClick={() => saveTimelineDetail(t.id)} className="btn-primary text-xs px-2.5 py-1">상세 저장</button>
                         </div>
                       </div>
                     ) : (
-                      <>
-                        <div className="text-sm text-slate-600 whitespace-pre-wrap leading-relaxed">{m.content || <span className="text-slate-400 italic">내용 없음</span>}</div>
-                        <div className="flex gap-3 mt-2">
-                          <button onClick={(e) => { e.stopPropagation(); startEditMemo(m); }}
-                            className="text-xs text-indigo-400 hover:text-indigo-600">수정</button>
-                          <button onClick={(e) => { e.stopPropagation(); deleteMemo(m.id); }}
-                            className="text-xs text-red-400 hover:text-red-600">삭제</button>
+                      t.detail && (
+                        <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap leading-relaxed bg-slate-50 rounded-md px-2.5 py-1.5">
+                          {t.detail}
                         </div>
-                      </>
+                      )
                     )}
                   </div>
-                )}
-              </div>
-            );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
 
-        {showMemoForm ? (
-          <div className="mt-3 space-y-2 border border-indigo-200 rounded-lg p-3 bg-indigo-50/30">
-            <div className="flex gap-2">
-              <select className="input-sm" style={{ width: "auto" }} value={newMemo.category}
-                onChange={e => setNewMemo(p => ({ ...p, category: e.target.value }))}>
-                {MEMO_CATEGORIES.map(cat => <option key={cat}>{cat}</option>)}
-              </select>
-              <input className="input-sm flex-1" placeholder="제목 *" value={newMemo.title}
-                onChange={e => setNewMemo(p => ({ ...p, title: e.target.value }))} />
-            </div>
-            <textarea className="input-sm w-full resize-none" rows={3} placeholder="내용"
-              value={newMemo.content} onChange={e => setNewMemo(p => ({ ...p, content: e.target.value }))} />
-            <div className="flex justify-end gap-2">
-              <button onClick={() => { setShowMemoForm(false); setNewMemo({ category: "일반메모", title: "", content: "" }); }}
-                className="text-xs text-slate-400 hover:text-slate-600 px-2 py-1">취소</button>
-              <button onClick={addMemo} className="btn-primary text-xs px-3 py-1">저장</button>
+      {/* ── 우측 고정 요약 패널 (4 cols) ── */}
+      <div className="lg:col-span-4 space-y-4 lg:sticky lg:top-4">
+        {/* 기본 정보 카드 */}
+        <section className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-sm font-bold text-slate-900">기본 정보</h3>
+            {onEditCase && (
+              <button
+                type="button"
+                onClick={onEditCase}
+                className="text-xs text-slate-500 hover:text-slate-900 border border-slate-200 rounded px-2 py-0.5"
+              >
+                수정
+              </button>
+            )}
+          </div>
+
+          <div className="mb-3">
+            <div className="text-[11px] text-slate-400 mb-1">진행 단계</div>
+            <div className="grid grid-cols-4 gap-1">
+              {STAGES.map((st) => {
+                const active = (c.stage || "법원") === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => onUpdate({ ...c, stage: st })}
+                    className={`text-[11px] py-1 rounded border transition-colors ${
+                      active
+                        ? "bg-slate-900 text-white border-slate-900 font-semibold"
+                        : "bg-white text-slate-500 border-slate-200 hover:border-slate-400"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        ) : (
-          <button onClick={() => setShowMemoForm(true)}
-            className="mt-3 text-xs text-indigo-500 hover:text-indigo-700 font-medium">+ 새 메모</button>
-        )}
-      </Section>
-      )}
+
+          <div>
+            <DetailRow label="관할 기관" value={c.court} />
+            <DetailRow label="사건지위" value={c.partyRole} />
+            <DetailRow label="접수일자" value={c.filingDate ? fmtDate(c.filingDate) : ""} sub={c.receiptNumber ? `접수번호 ${c.receiptNumber}` : ""} />
+            <DetailRow label="소가" value={c.claimValue ? fmtMoney(c.claimValue) : ""} />
+            <DetailRow
+              label="의뢰인"
+              value={c.client}
+              sub={[c.clientContact, c.clientEmail].filter(Boolean).join(" / ")}
+            />
+            <DetailRow
+              label="상대방"
+              value={c.opponent}
+              sub={c.opponentCounsel ? `대리인: ${c.opponentCounsel}` : ""}
+            />
+            <DetailRow
+              label="담당자"
+              value={c.manager}
+              sub={[c.managerOrg, c.managerContact].filter(Boolean).join(" / ")}
+            />
+          </div>
+
+          {/* 재판부와 쟁점 메모 빠른 편집 */}
+          <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">재판부 / 담당 수사관</label>
+              <input
+                className="input-sm"
+                placeholder="예: 제12민사부 / 수사관 홍길동 경위"
+                value={divisionDraft}
+                onChange={(e) => setDivisionDraft(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">쟁점 메모</label>
+              <textarea
+                className="input-sm min-h-[84px] resize-y leading-relaxed"
+                placeholder="핵심 쟁점, 증거 포인트, 다음 기일 전략을 짧게 적어 두세요."
+                value={issueMemoDraft}
+                onChange={(e) => setIssueMemoDraft(e.target.value)}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-emerald-600 font-medium">
+                {savedMemoFlash ? "✓ 저장되었습니다" : ""}
+              </span>
+              <button
+                type="button"
+                onClick={saveQuickSideInfo}
+                className="px-3 py-1 rounded-md text-xs font-semibold text-white"
+                style={{ background: "#182B49" }}
+              >
+                저장
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 선임약정과 정산 요약 카드 */}
+        <section className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <h3 className="text-sm font-bold text-slate-900 mb-2">선임약정과 정산</h3>
+          <DetailRow label="착수금" value={fmtMoney(c.retainer?.amount)} />
+          <DetailRow label="입금액" value={fmtMoney(c.retainer?.paidAmount)} sub={c.retainer?.paidDate ? `입금일 ${fmtDate(c.retainer.paidDate)}` : ""} />
+          <div className="flex items-center justify-between py-1.5 text-xs border-b border-slate-100">
+            <span className="text-slate-400">미수금</span>
+            <span className={`font-bold ${retainerDue > 0 ? "text-rose-600" : "text-emerald-600"}`}>
+              {retainerDue > 0 ? fmtMoney(retainerDue) : "완납"}
+            </span>
+          </div>
+          <DetailRow label="수임일" value={fmtDate(c.retainer?.date)} sub={c.retainer?.dueDate ? `약속일 ${fmtDate(c.retainer.dueDate)}` : ""} />
+          <DetailRow
+            label="증빙 발행"
+            value={
+              c.retainer?.receiptType && c.retainer.receiptType !== "미지정"
+                ? `${c.retainer.receiptType} (${c.retainer.receiptIssued ? "발행 완료" : "미발행"})`
+                : "미지정"
+            }
+            sub={c.retainer?.receiptApprovalNo ? `승인번호 ${c.retainer.receiptApprovalNo}` : ""}
+          />
+          <DetailRow
+            label="성공보수"
+            value={c.retainer?.successFee || "—"}
+            sub={c.retainer?.successFeeCollected > 0 ? `수금 ${fmtMoney(c.retainer.successFeeCollected)}` : ""}
+          />
+        </section>
+      </div>
     </div>
   );
 }
