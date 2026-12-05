@@ -1863,7 +1863,7 @@ export default function App() {
         ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 3px; }
       `}</style>
 
-      <div className="flex h-screen overflow-hidden" style={{ background: "#F5F7FA" }}>
+      <div className="flex h-[100dvh] overflow-hidden" style={{ background: "#F5F7FA", minHeight: "100vh" }}>
         {/* 좌측 고정 네이비 사이드바 */}
         <SidebarNav
           activeView={navHighlight}
@@ -2240,6 +2240,48 @@ export default function App() {
               </div>
             )}
           </main>
+
+          {/* 모바일 전용 하단 고정 탭 바 (한 손 조작) */}
+          <nav
+            aria-label="모바일 하단 메뉴"
+            className="lg:hidden flex-shrink-0 bg-white border-t border-slate-200 grid grid-cols-5"
+            style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+          >
+            {[
+              { key: "dashboard", label: "홈", icon: "◫", badge: unconfirmedDeadlineCount > 0 ? { text: String(unconfirmedDeadlineCount), tone: "amber" } : null },
+              { key: "cases", label: "사건", icon: "▤", badge: null },
+              { key: "calendar", label: "캘린더", icon: "▦", badge: null },
+              { key: "finance", label: "회계", icon: "₩", badge: financeSummary.pendingReceiptCount > 0 ? { text: String(financeSummary.pendingReceiptCount), tone: "red" } : null },
+              { key: "journal", label: "일지", icon: "✎", badge: null },
+            ].map((item) => {
+              const active = navHighlight === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => navigateView(item.key)}
+                  className={`relative flex flex-col items-center justify-center py-2 text-[11px] transition-colors ${
+                    active ? "text-slate-900 font-bold" : "text-slate-400 hover:text-slate-700 font-medium"
+                  }`}
+                >
+                  {active && <span className="absolute top-0 left-3 right-3 h-0.5 rounded-full" style={{ background: "#182B49" }} />}
+                  <span className="relative text-base leading-none mb-1">
+                    {item.icon}
+                    {item.badge && (
+                      <span
+                        className={`absolute -top-1.5 -right-3 text-[9px] font-bold px-1 py-0.2 rounded-full leading-tight ${
+                          item.badge.tone === "red" ? "bg-rose-500 text-white" : "bg-amber-400 text-slate-900"
+                        }`}
+                      >
+                        {item.badge.text}
+                      </span>
+                    )}
+                  </span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </div>
       </div>
 

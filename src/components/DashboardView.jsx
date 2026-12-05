@@ -277,29 +277,30 @@ export default function DashboardView({
 
           {todoTab === "todos" ? (
             <>
-              <form onSubmit={submitQuickTodo} className="flex gap-2 mb-3">
+              <form onSubmit={submitQuickTodo} className="flex flex-col sm:flex-row gap-2 mb-3">
                 <input
                   className="input flex-1"
                   placeholder="예: 홍길동 준비서면 초안 작성"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
                 />
-                <input
-                  type="date"
-                  className="input"
-                  style={{ width: "136px" }}
-                  value={quickDue}
-                  onChange={(e) => setQuickDue(e.target.value)}
-                  aria-label="마감일"
-                />
-                <button
-                  type="submit"
-                  disabled={!quickText.trim()}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-40 flex-shrink-0"
-                  style={{ background: "#182B49" }}
-                >
-                  추가
-                </button>
+                <div className="flex gap-2">
+                  <input
+                    type="date"
+                    className="input flex-1 sm:w-36 sm:flex-none"
+                    value={quickDue}
+                    onChange={(e) => setQuickDue(e.target.value)}
+                    aria-label="마감일"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!quickText.trim()}
+                    className="px-4 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-40 flex-shrink-0"
+                    style={{ background: "#182B49" }}
+                  >
+                    추가
+                  </button>
+                </div>
               </form>
 
               {pendingTodos.length === 0 ? (

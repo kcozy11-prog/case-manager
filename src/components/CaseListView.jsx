@@ -64,7 +64,7 @@ export default function CaseListView({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+          <div className="hidden md:inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
             <button
               type="button"
               onClick={() => onChangeViewMode("table")}
@@ -183,8 +183,120 @@ export default function CaseListView({
         </span>
       </div>
 
-      {/* 사건 전체 폭 테이블 (흰 바탕 + 얇은 가로선, 컬러셀 없음) */}
-      <div className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
+      {/* 모바일 전용 사건 카드 리스트 (가로 스크롤 없음) */}
+      <div className="md:hidden space-y-2.5">
+        {filtered.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200/90 py-10 text-center text-sm text-slate-400">
+            {searching
+              ? "검색 조건에 맞는 사건이 없습니다."
+              : onlyStarred
+                ? "관심사건으로 표시된 사건이 없습니다."
+                : "표시할 사건이 없습니다."}
+          </div>
+        ) : (
+          filtered.map((c) => {
+            const nextHearing = (c.hearings || [])
+              .filter((h) => h && dday(h.date) >= 0)
+              .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
+            const nextDeadline = getCaseNextDeadline(c);
+            const dlDday = nextDeadline ? dday(nextDeadline.date) : null;
+            const dlUnconfirmed = nextDeadline ? isDeadlineUnconfirmed(nextDeadline) : false;
+            const pendingTodosCount = (c.todos || []).filter((t) => t && !t.done && !t.fromCalendar).length;
+
+            return (
+              <div
+                key={c.id}
+                onClick={() => onSelectCase(c.id, "overview")}
+                className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] active:bg-slate-50 transition-colors cursor-pointer space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStar(c);
+                      }}
+                      className={`text-base leading-none pr-0.5 ${c.starred ? "text-amber-400" : "text-slate-300"}`}
+                      aria-label={c.starred ? "관심사건 해제" : "관심사건 고정"}
+                    >
+                      ★
+                    </button>
+                    <TypeBadge type={c.type} />
+                    {c.stage && c.stage !== "법원" && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500">
+                        {c.stage}
+                      </span>
+                    )}
+                    {c.status === "종결" && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">종결</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    {pendingTodosCount > 0 && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        할 일 {pendingTodosCount}
+                      </span>
+                    )}
+                    {nextDeadline && (
+                      <span
+                        className={`text-xs font-bold tabular-nums whitespace-nowrap ${
+                          dlDday !== null && dlDday <= 3 ? "text-rose-600" : "text-amber-600"
+                        }`}
+                      >
+                        {formatDdayLabel(dlDday)}{dlUnconfirmed ? " ⚠" : ""}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  {c.caseNumber && c.caseNumber !== "—" && (
+                    <div className="text-xs font-semibold text-slate-500">{c.caseNumber}</div>
+                  )}
+                  <div className="text-base font-bold text-slate-900 leading-snug mt-0.5">{c.title}</div>
+                </div>
+
+                <div className="text-xs text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
+                  {c.court && c.court !== "—" && <span>{c.court}</span>}
+                  {c.division && <span>{c.division}</span>}
+                  {c.client && <span>의뢰인 {c.client}</span>}
+                  {c.opponent && c.opponent !== "—" && <span>상대방 {c.opponent}</span>}
+                </div>
+
+                {(nextHearing || nextDeadline) && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1 text-xs">
+                    {nextDeadline && (
+                      <div className="flex items-center justify-between gap-2 text-rose-700">
+                        <span className="font-medium truncate">
+                          기한: {nextDeadline.title}{dlUnconfirmed ? " (미확인)" : ""}
+                        </span>
+                        <span className="tabular-nums flex-shrink-0">
+                          {formatDotDateWithDay(nextDeadline.date).slice(5)}
+                        </span>
+                      </div>
+                    )}
+                    {nextHearing && (
+                      <div className="flex items-center justify-between gap-2 text-slate-600">
+                        <span className="truncate">
+                          기일: {nextHearing.type}{nextHearing.result ? ` (${nextHearing.result})` : ""}
+                        </span>
+                        <span className="tabular-nums flex-shrink-0">
+                          {fmtDate(nextHearing.date).slice(5)}{nextHearing.time ? ` ${nextHearing.time}` : ""}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 데스크톱 전체 폭 테이블 (흰 바탕 + 얇은 가로선, 컬러셀 없음) */}
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
         <table className="w-full text-left border-collapse min-w-[920px]">
           <thead>
             <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
