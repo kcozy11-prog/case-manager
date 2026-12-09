@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { todayStr, fmtDate, TYPES, STAGES, PARTY_ROLES, RECEIPT_TYPES, emptyCase, MEMO_CATEGORIES, MEMO_CAT_STYLE } from "../utils";
+import { todayStr, fmtDate, TYPES, STAGES, PARTY_ROLES, RECEIPT_TYPES, COLLABORATION_PRESETS, emptyCase, MEMO_CATEGORIES, MEMO_CAT_STYLE } from "../utils";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE, TIMELINE_ACTIVITY_TYPES } from "../timelineActivity";
 
 function FormSection({ title, children }) {
@@ -184,9 +184,37 @@ export default function CaseFormModal({ initial, onSave, onClose }) {
             </div>
           </FormSection>
 
+          <FormSection title="협업">
+            <div className="flex flex-wrap items-center gap-2">
+              {COLLABORATION_PRESETS.map((preset) => {
+                const active = (form.collaboration || "").trim() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => set("collaboration", active ? "" : preset)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      active
+                        ? "bg-teal-700 text-white border-teal-700"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-teal-400"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+              <input
+                className="input flex-1 min-w-[180px]"
+                placeholder="협업 표기 (예: 청평 협업, 타 사무소 협업 시 입력)"
+                value={form.collaboration || ""}
+                onChange={(e) => set("collaboration", e.target.value)}
+              />
+            </div>
+          </FormSection>
+
           <FormSection title="담당자">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input className="input" placeholder="이름" value={form.manager} onChange={(e) => set("manager", e.target.value)} />
+              <input className="input" placeholder="이름 (내부 담당자 등)" value={form.manager} onChange={(e) => set("manager", e.target.value)} />
               <input className="input" placeholder="소속" value={form.managerOrg} onChange={(e) => set("managerOrg", e.target.value)} />
               <input className="input" placeholder="연락처" value={form.managerContact} onChange={(e) => set("managerContact", e.target.value)} />
             </div>

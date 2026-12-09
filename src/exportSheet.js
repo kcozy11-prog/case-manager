@@ -198,11 +198,12 @@ export function buildJournalRows(journalEntries = {}) {
 
 export function buildExportRows(cases = [], journalEntries = {}) {
   const caseRows = [
-    ["사건명", "분류", "상태", "의뢰인", "연락처", "상대방", "관할기관", "사건번호", "담당자", "소속", "수임일", "착수금", "성공보수", "성공보수금액"],
+    ["사건명", "분류", "상태", "의뢰인", "연락처", "상대방", "관할기관", "사건번호", "담당자", "소속", "수임일", "착수금", "성공보수", "성공보수금액", "협업"],
     ...cases.map(c => [
       c.title, c.type, c.status, c.client, c.clientContact, c.opponent,
       c.court, c.caseNumber, c.manager, c.managerOrg,
       c.retainer?.date, c.retainer?.amount, c.retainer?.successFee, c.retainer?.successFeeAmount,
+      c.collaboration || "",
     ]),
   ];
 

@@ -34,6 +34,7 @@ export const PARTY_ROLES = [
   "채권자대리인", "채무자대리인", "자문",
 ];
 export const RECEIPT_TYPES = ["미지정", "현금영수증", "세금계산서", "카드"];
+export const COLLABORATION_PRESETS = ["청평 협업"];
 
 export const TYPE_STYLE = {
   "민사":       { dot: "#6366F1", badge: "bg-indigo-50 text-indigo-700 border-indigo-200" },
@@ -70,6 +71,7 @@ export const emptyCase = () => ({
   issueMemo: "",
   client: "", clientContact: "", clientEmail: "",
   opponent: "", opponentCounsel: "",
+  collaboration: "",
   manager: "", managerOrg: "", managerContact: "",
   court: "", caseNumber: "",
   retainer: {

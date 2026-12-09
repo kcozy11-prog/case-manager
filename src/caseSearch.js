@@ -5,7 +5,7 @@ export function filterCasesByQuery(cases = [], query = '') {
   const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return list.filter((c) => c.status !== '종결');
   const hits = list.filter((c) => {
-    const hay = [c?.title, c?.caseNumber, c?.client].filter(Boolean).join(' ').toLowerCase();
+    const hay = [c?.title, c?.caseNumber, c?.client, c?.collaboration].filter(Boolean).join(' ').toLowerCase();
     return tokens.every((t) => hay.includes(t));
   });
   return [...hits.filter((c) => c.status !== '종결'), ...hits.filter((c) => c.status === '종결')];

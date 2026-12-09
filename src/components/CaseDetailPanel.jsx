@@ -69,6 +69,11 @@ export default function CaseDetailPanel({
                   ★
                 </button>
                 <TypeBadge type={selected.type} />
+                {selected.collaboration && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-semibold">
+                    {selected.collaboration}
+                  </span>
+                )}
                 {selected.stage && selected.stage !== "법원" && (
                   <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-medium">
                     {selected.stage} 단계

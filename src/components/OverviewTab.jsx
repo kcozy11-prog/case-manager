@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { dday, fmtDate, fmtMoney, todayStr, STAGES } from "../utils";
+import { dday, fmtDate, fmtMoney, todayStr, STAGES, COLLABORATION_PRESETS } from "../utils";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE, TIMELINE_ACTIVITY_TYPES, setTimelineActivityType, collectTimelineActivityTypes } from "../timelineActivity";
 import { DdayBadge } from "./Badges";
 import { HEARING_TYPE_OPTIONS, hearingMemoText, setHearingMemo } from "../hearingUtils";
@@ -175,7 +175,8 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
   const [editingTimelineTypeId, setEditingTimelineTypeId] = useState(null);
   const [timelineFilter, setTimelineFilter] = useState("all");
 
-  // ── 우측 패널: 재판부와 쟁점 메모 버퍼링 (IME 한글 조합 안전) ──
+  // ── 우측 패널: 협업, 재판부, 쟁점 메모 버퍼링 (IME 한글 조합 안전) ──
+  const [collaborationDraft, setCollaborationDraft] = useState(c.collaboration || "");
   const [divisionDraft, setDivisionDraft] = useState(c.division || "");
   const [issueMemoDraft, setIssueMemoDraft] = useState(c.issueMemo || "");
   const [savedMemoFlash, setSavedMemoFlash] = useState(false);
@@ -190,8 +191,25 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
     }
   }, [c.id, c.division, c.issueMemo]);
 
+  useEffect(() => {
+    setCollaborationDraft(c.collaboration || "");
+  }, [c.id, c.collaboration]);
+
+  const saveCollaboration = (nextVal) => {
+    const trimmed = String(nextVal ?? "").trim();
+    setCollaborationDraft(trimmed);
+    if (trimmed !== (c.collaboration || "")) {
+      onUpdate({ ...c, collaboration: trimmed });
+    }
+  };
+
   const saveQuickSideInfo = () => {
-    onUpdate({ ...c, division: divisionDraft.trim(), issueMemo: issueMemoDraft });
+    onUpdate({
+      ...c,
+      collaboration: collaborationDraft.trim(),
+      division: divisionDraft.trim(),
+      issueMemo: issueMemoDraft,
+    });
     setSavedMemoFlash(true);
     setTimeout(() => setSavedMemoFlash(false), 1800);
   };
@@ -1044,6 +1062,40 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="mb-3">
+            <div className="text-[11px] text-slate-400 mb-1">협업</div>
+            <div className="flex items-center gap-1.5">
+              {COLLABORATION_PRESETS.map((preset) => {
+                const active = (c.collaboration || "").trim() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => saveCollaboration(active ? "" : preset)}
+                    className={`text-[11px] px-2.5 py-1 rounded border transition-colors whitespace-nowrap ${
+                      active
+                        ? "bg-teal-700 text-white border-teal-700 font-semibold"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-teal-400"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+              <input
+                className="input-sm flex-1 min-w-0"
+                placeholder="직접 입력 (해당 시)"
+                value={collaborationDraft}
+                onChange={(e) => setCollaborationDraft(e.target.value)}
+                onBlur={() => saveCollaboration(collaborationDraft)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                }}
+                aria-label="협업 표시"
+              />
             </div>
           </div>
 

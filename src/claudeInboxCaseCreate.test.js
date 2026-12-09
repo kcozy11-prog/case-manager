@@ -108,6 +108,7 @@ test('case.create: 전체 필드 정규화·미리보기(describeItem)·생성 �
     client: '아자차',
     clientContact: '010-0000-0002',
     opponent: '카타파',
+    collaboration: '청평 협업',
     manager: '홍길동',
     managerOrg: '가상법무법인',
     managerContact: '02-000-0000',
@@ -130,6 +131,7 @@ test('case.create: 전체 필드 정규화·미리보기(describeItem)·생성 �
   assert.equal(d.meta, '형사(고소) · 진행중 · 가상지방검찰청 · 2026형제50000');
   assert.match(d.body, /의뢰인 아자차 \(010-0000-0002\)/);
   assert.match(d.body, /상대방 카타파/);
+  assert.match(d.body, /협업: 청평 협업/);
   assert.match(d.body, /담당자: 홍길동 · 가상법무법인 · 02-000-0000/);
   assert.match(d.body, /착수금 3,300,000원/);
   assert.match(d.body, /입금 1,100,000원/);
@@ -154,6 +156,7 @@ test('case.create: 전체 필드 정규화·미리보기(describeItem)·생성 �
   assert.equal(newCase.client, '아자차');
   assert.equal(newCase.clientContact, '010-0000-0002');
   assert.equal(newCase.opponent, '카타파');
+  assert.equal(newCase.collaboration, '청평 협업');
   assert.equal(newCase.manager, '홍길동');
   assert.equal(newCase.managerOrg, '가상법무법인');
   assert.equal(newCase.managerContact, '02-000-0000');

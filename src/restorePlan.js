@@ -112,6 +112,7 @@ export function snapshotFromExportSheets(sheets = {}, { label = "" } = {}) {
     Object.assign(c, {
       type: r["분류"] || "", status: r["상태"] || "", client: r["의뢰인"] || "", clientContact: r["연락처"] || "",
       opponent: r["상대방"] || "", court: r["관할기관"] || "", caseNumber: r["사건번호"] || "",
+      collaboration: r["협업"] || "",
       manager: r["담당자"] || "", managerOrg: r["소속"] || "",
       retainer: { date: r["수임일"] || "", amount: r["착수금"] || "", successFee: r["성공보수"] || "", successFeeAmount: r["성공보수금액"] || "" },
       _listed: true,
@@ -552,7 +553,7 @@ export function applyPlanSelection(plan, selectedIds, currentCases = [], { makeI
       const fresh = emptyCase();
       const created = {
         ...fresh,
-        ...Object.fromEntries(["title", "type", "status", "client", "clientContact", "opponent", "court", "caseNumber", "manager", "managerOrg"]
+        ...Object.fromEntries(["title", "type", "status", "client", "clientContact", "opponent", "court", "caseNumber", "collaboration", "manager", "managerOrg"]
           .filter((k) => snap[k] !== undefined && snap[k] !== "").map((k) => [k, snap[k]])),
         retainer: { ...fresh.retainer, ...(snap.retainer || {}) },
         ...restoredMark,

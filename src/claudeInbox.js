@@ -65,6 +65,7 @@ export const OP_SPECS = {
       client: "text",
       clientContact: "text",
       opponent: "text",
+      collaboration: "text",
       manager: "text",
       managerOrg: "text",
       managerContact: "text",
@@ -823,6 +824,7 @@ export function buildNewCaseFromItem(n, { batchId, fp = "", today = "" } = {}) {
     client: n.client || "",
     clientContact: n.clientContact || "",
     opponent: n.opponent || "",
+    collaboration: n.collaboration || "",
     manager: n.manager || "",
     managerOrg: n.managerOrg || "",
     managerContact: n.managerContact || "",
@@ -1173,6 +1175,7 @@ export function describeItem(n) {
       const clientText = n.client ? `${n.client}${n.clientContact ? ` (${n.clientContact})` : ""}` : (n.clientContact || "");
       const partyParts = [clientText && `의뢰인 ${clientText}`, n.opponent && `상대방 ${n.opponent}`].filter(Boolean);
       if (partyParts.length) lines.push(partyParts.join(" · "));
+      if (n.collaboration) lines.push(`협업: ${n.collaboration}`);
       const managerParts = [n.manager, n.managerOrg, n.managerContact].filter(Boolean);
       if (managerParts.length) lines.push(`담당자: ${managerParts.join(" · ")}`);
       const r = n.retainer;

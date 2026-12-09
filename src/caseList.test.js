@@ -62,3 +62,15 @@ test('불변기간 추출, 임박순·가나다순 정렬, 할 일·기한 필�
   assert.deepEqual(ids(filterCaseList(rich, { sort: 'name' })), ['b', 'c', 'a']);
   assert.deepEqual(ids(filterCaseList(rich, { onlyActionable: true })), ['b', 'c']);
 });
+
+test('협업(collaboration) 필드로 검색하고 협업만 필터로 거를 수 있다', () => {
+  const list = [
+    { id: 'c1', title: '가나다 용역비', status: '진행중', type: '민사', collaboration: '청평 협업' },
+    { id: 'c2', title: '라마바 대여금', status: '진행중', type: '민사', collaboration: '' },
+    { id: 'c3', title: '사아자 손해배상', status: '종결', type: '민사', collaboration: '청평 협업' },
+  ];
+  assert.deepEqual(ids(filterCaseList(list, { onlyCollaboration: true })), ['c1']);
+  assert.deepEqual(ids(filterCaseList(list, { search: '청평' })), ['c1', 'c3']);
+  assert.equal(matchesCaseSearch(list[0], '청평 협업'), true);
+  assert.equal(matchesCaseSearch(list[1], '청평'), false);
+});

@@ -195,6 +195,7 @@ export function buildBridgeSnapshot({ cases = [], standaloneTodos = [], journalT
       client: cleanStr(c.client),
       opponent: cleanStr(c.opponent),
       court: cleanStr(c.court),
+      collaboration: cleanStr(c.collaboration),
       status: String(c.status ?? ""),
       todos: (c.todos || [])
         .filter((t) => t && !t.done && !t.fromCalendar)

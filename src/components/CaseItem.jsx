@@ -35,6 +35,11 @@ export default function CaseItem({ c, selected, onClick }) {
       </div>
       <div className="flex items-center gap-2 ml-4">
         <TypeBadge type={c.type} />
+        {c.collaboration && (
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-medium flex-shrink-0">
+            {c.collaboration}
+          </span>
+        )}
         <span className="text-xs text-slate-400 truncate">{c.client}</span>
         {c.status === "종결" && (
           <span className="text-xs text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">종결</span>

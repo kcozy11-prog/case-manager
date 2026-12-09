@@ -212,6 +212,7 @@ export default function App() {
     try { return localStorage.getItem("caseManager.caseSort") || "urgent"; } catch { return "urgent"; }
   });
   const [onlyActionable, setOnlyActionable] = useState(false);
+  const [onlyCollaboration, setOnlyCollaboration] = useState(false);
   const [caseListMode, setCaseListMode] = useState(() => {
     try { return localStorage.getItem("caseManager.caseListMode") || "table"; } catch { return "table"; }
   });
@@ -480,8 +481,8 @@ export default function App() {
 
   // 기본은 진행 중 사건만. 종결 사건은 '종결' 목록을 고르거나 검색할 때만 보인다.
   const filtered = useMemo(
-    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter, sort: caseSort, onlyActionable, onlyStarred, today: todayStr }),
-    [cases, search, statusFilter, typeFilter, caseSort, onlyActionable, onlyStarred],
+    () => filterCaseList(cases, { search, status: statusFilter, type: typeFilter, sort: caseSort, onlyActionable, onlyStarred, onlyCollaboration, today: todayStr }),
+    [cases, search, statusFilter, typeFilter, caseSort, onlyActionable, onlyStarred, onlyCollaboration],
   );
   const changeCaseSort = useCallback((nextSort) => {
     setCaseSort(nextSort);
@@ -1032,9 +1033,11 @@ export default function App() {
   }, [saveCase]);
 
   const handleAckBridgeBatch = useCallback(async (fileName) => {
-    if (!fileName) return;
-    await ackBridgeBatch(fileName);
+    if (!fileName) return false;
+    const res = await ackBridgeBatch(fileName);
+    if (res === null) return false;
     setBridgeBatches((prev) => prev.filter((b) => b.fileName !== fileName));
+    return true;
   }, []);
 
   // 전역 키보드 단축키 (입력 칸 밖에서 Ctrl+K 검색, Alt+J 업무일지 전환, Alt+I Claude 반영)
@@ -2129,6 +2132,7 @@ export default function App() {
                   typeFilter={typeFilter}
                   caseSort={caseSort}
                   onlyActionable={onlyActionable}
+                  onlyCollaboration={onlyCollaboration}
                   search={search}
                   statusCounts={statusCounts}
                   starredCount={starredCount}
@@ -2138,6 +2142,7 @@ export default function App() {
                   onChangeTypeFilter={setTypeFilter}
                   onChangeCaseSort={changeCaseSort}
                   onToggleOnlyActionable={() => setOnlyActionable((v) => !v)}
+                  onToggleOnlyCollaboration={() => setOnlyCollaboration((v) => !v)}
                   onChangeSearch={setSearch}
                   onChangeViewMode={changeCaseListMode}
                   onSelectCase={openCase}

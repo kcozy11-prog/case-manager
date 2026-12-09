@@ -65,7 +65,7 @@ Claude는 Firestore에 직접 쓰지 않는다. 반영은 사용자가 검토 �
 
 | op | 필수 | 선택 | 앱에 반영되는 모습 |
 |---|---|---|---|
-| case.create | title | type(기본 `민사`), status(기본 `진행중`), court, caseNumber, client, clientContact, opponent, manager, managerOrg, managerContact, retainer, closeResult, closedDate, closeReason, memo | 새 사건 등록(생성 직후 로컬 브리지 스냅샷에도 새 `cmCaseId`가 바로 포함됨). `memo`가 있으면 초기 진행경과("신건 등록 메모")의 상세로 함께 저장 |
+| case.create | title | type(기본 `민사`), status(기본 `진행중`), court, caseNumber, client, clientContact, opponent, collaboration, manager, managerOrg, managerContact, retainer, closeResult, closedDate, closeReason, memo | 새 사건 등록(생성 직후 로컬 브리지 스냅샷에도 새 `cmCaseId`가 바로 포함됨). `collaboration`은 타 사무소 협업 사건 표기(예: `"청평 협업"`). `memo`가 있으면 초기 진행경과("신건 등록 메모")의 상세로 함께 저장 |
 | brief.submitted | title, date | details | 같은 제목의 제출대기 서면을 제출 처리(없으면 아래 「서면 작성 할 일과의 연결」, 그것도 없으면 새로 만들어 제출 처리) + 진행경과 "제목 제출" |
 | brief.pending | title | date(작성일, 기본 오늘), details | 제출대기 서면 추가 |
 | deadline | title, date | content | 기한(메모 분류 불변기간, 확인 안 함 상태) |
@@ -106,6 +106,7 @@ Claude는 Firestore에 직접 쓰지 않는다. 반영은 사용자가 검토 �
   - `type`(사건 분류, 기본 `민사`): `민사`, `가사`, `지급명령`, `강제집행`, `행정`, `형사(고소)`, `형사(피의)`, `형사(재판)`, `학교폭력`, `자문`
   - `status`(진행 상태, 기본 `진행중`): `진행중`, `종결`. `closeResult`(`승소`·`일부승`·`패소`·`조정·화해`·`취하`·`기타`), `closedDate`(`YYYY-MM-DD`), `closeReason`은 `status`가 `종결`일 때만 넣을 수 있다.
   - `retainer`(선임약정·정산 객체, 선택): `{ amount, date, paidAmount, successFee, successFeeAmount, successFeeCollected }`만 허용한다. 금액 4칸은 0 이상의 정수(원) 또는 숫자 문자열, `date`는 `YYYY-MM-DD`, `successFee`는 2,000자 이내 문자열이다.
+  - `collaboration`(협업 표기, 선택): 타 사무소 협업 사건일 때 `"청평 협업"` 등으로 적는다. 협업처 대표변호사 성명을 `manager`(담당자) 칸에 넣지 않는다.
   - `memo`(선택, 2,000자 이내): 개요 탭에서 바로 보이도록 초기 진행경과(`"신건 등록 메모"`, `detail: memo`)로 저장한다.
   - 검토 창에서는 「신건 등록」 묶음으로 표시되며, 생성될 주요 필드(분류·상태·법원·사건번호·당사자·담당자·선임약정·메모)와 `basis`를 한눈에 확인할 수 있다.
 

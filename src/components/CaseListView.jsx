@@ -31,6 +31,7 @@ export default function CaseListView({
   typeFilter,
   caseSort,
   onlyActionable,
+  onlyCollaboration = false,
   search,
   statusCounts = {},
   starredCount = 0,
@@ -40,6 +41,7 @@ export default function CaseListView({
   onChangeTypeFilter,
   onChangeCaseSort,
   onToggleOnlyActionable,
+  onToggleOnlyCollaboration,
   onChangeSearch,
   onChangeViewMode,
   onSelectCase,
@@ -172,9 +174,23 @@ export default function CaseListView({
           할 일과 기한만
         </button>
 
+        {onToggleOnlyCollaboration && (
+          <button
+            type="button"
+            onClick={onToggleOnlyCollaboration}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              onlyCollaboration
+                ? "bg-teal-50 border-teal-400 text-teal-800"
+                : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            협업만
+          </button>
+        )}
+
         <input
           className="input bg-white flex-1 min-w-[200px] max-w-sm"
-          placeholder="사건번호, 사건명, 의뢰인, 재판부 검색"
+          placeholder="사건번호, 사건명, 의뢰인, 재판부, 협업 검색"
           value={search}
           onChange={(e) => onChangeSearch(e.target.value)}
         />
@@ -224,6 +240,11 @@ export default function CaseListView({
                       ★
                     </button>
                     <TypeBadge type={c.type} />
+                    {c.collaboration && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-semibold">
+                        {c.collaboration}
+                      </span>
+                    )}
                     {c.stage && c.stage !== "법원" && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500">
                         {c.stage}
@@ -378,6 +399,11 @@ export default function CaseListView({
                         {c.caseNumber && c.caseNumber !== "—" && (
                           <span className="text-xs font-bold text-slate-900 underline decoration-slate-300 underline-offset-2">
                             {c.caseNumber}
+                          </span>
+                        )}
+                        {c.collaboration && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-semibold">
+                            {c.collaboration}
                           </span>
                         )}
                         {pendingTodosCount > 0 && (

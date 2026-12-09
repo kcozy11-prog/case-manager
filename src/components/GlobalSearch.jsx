@@ -28,8 +28,8 @@ export default function GlobalSearch({ cases, standaloneTodos = [], onClose, onO
 
     for (const c of cases) {
       const matches = [];
-      if (hit(c.title) || hit(c.client) || hit(c.opponent) || hit(c.caseNumber) || hit(c.court)) {
-        matches.push({ area: "사건정보", tab: "overview", snippet: [c.client, c.opponent, c.caseNumber].filter(Boolean).join(" · ") });
+      if (hit(c.title) || hit(c.client) || hit(c.opponent) || hit(c.caseNumber) || hit(c.court) || hit(c.collaboration)) {
+        matches.push({ area: "사건정보", tab: "overview", snippet: [c.collaboration, c.client, c.opponent, c.caseNumber].filter(Boolean).join(" · ") });
       }
       (c.memos || []).forEach(m => {
         if (hit(m.title) || hit(m.content)) matches.push({ area: `메모·${m.category}`, tab: "overview", snippet: snip(`${m.title} ${m.content || ""}`) });

@@ -225,7 +225,7 @@ export function buildCasesTableCsv(cases = []) {
   const header = [
     "관심", "구분", "진행단계", "상태", "관할기관", "사건번호", "사건명",
     "재판부/담당", "사건지위", "접수일자", "의뢰인", "의뢰인 연락처",
-    "상대방", "상대방 대리인", "착수금", "입금액", "미수금", "쟁점 메모",
+    "상대방", "상대방 대리인", "착수금", "입금액", "미수금", "쟁점 메모", "협업",
   ];
   const rows = (Array.isArray(cases) ? cases : []).filter(Boolean).map((c) => {
     const amt = Number(c.retainer?.amount) || 0;
@@ -250,6 +250,7 @@ export function buildCasesTableCsv(cases = []) {
       paid || "",
       due || "",
       c.issueMemo || "",
+      c.collaboration || "",
     ];
   });
   return toCsvString([header, ...rows]);
