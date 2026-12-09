@@ -107,7 +107,7 @@ Claude는 Firestore에 직접 쓰지 않는다. 반영은 사용자가 검토 �
   - `status`(진행 상태, 기본 `진행중`): `진행중`, `종결`. `closeResult`(`승소`·`일부승`·`패소`·`조정·화해`·`취하`·`기타`), `closedDate`(`YYYY-MM-DD`), `closeReason`은 `status`가 `종결`일 때만 넣을 수 있다.
   - `retainer`(선임약정·정산 객체, 선택): `{ amount, date, paidAmount, successFee, successFeeAmount, successFeeCollected }`만 허용한다. 금액 4칸은 0 이상의 정수(원) 또는 숫자 문자열, `date`는 `YYYY-MM-DD`, `successFee`는 2,000자 이내 문자열이다.
   - `collaboration`(협업 표기, 선택): 타 사무소 협업 사건일 때 `"청평 협업"` 등으로 적는다. 협업처 대표변호사 성명을 `manager`(담당자) 칸에 넣지 않는다.
-  - `memo`(선택, 2,000자 이내): 개요 탭에서 바로 보이도록 초기 진행경과(`"신건 등록 메모"`, `detail: memo`)로 저장한다.
+  - `memo`(선택, 2,000자 이내): 개요 탭에서 바로 보이도록 초기 진행경과(`"신건 등록 메모"`, `detail: memo`)로 저장한다. 신건 등록 메모를 비롯한 모든 메모·상세 칸(`memo`, `content`, `detail`, `details`)은 가독성을 위해 문장 단위로 줄바꿈(`\n`)을 넣어 작성한다.
   - 검토 창에서는 「신건 등록」 묶음으로 표시되며, 생성될 주요 필드(분류·상태·법원·사건번호·당사자·담당자·선임약정·메모)와 `basis`를 한눈에 확인할 수 있다.
 
 ## 5. 검토 창의 판정

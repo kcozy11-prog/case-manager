@@ -12,6 +12,7 @@ import {
 } from "../deadlineRules";
 import { buildAppealDeadlineFromHearing } from "../courtSync";
 import { isNonHearingEventType } from "../officialSchedules";
+import { formatMemoSentences } from "../memoFormat";
 
 const RULE_GROUPS = ["민사", "강제집행", "가사", "행정", "형사", "회생/파산"];
 
@@ -138,7 +139,7 @@ function HearingRow({
       ) : (
         memo && (
           <div className="mt-2 ml-9 text-xs text-slate-600 whitespace-pre-wrap leading-relaxed bg-white border border-slate-100 rounded-md px-2.5 py-1.5">
-            {memo}
+            {formatMemoSentences(memo)}
           </div>
         )
       )}
@@ -467,8 +468,8 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
                     </div>
 
                     {(m.formula || m.content) && (
-                      <div className="text-xs text-slate-600 bg-slate-50 rounded-md px-3 py-2 leading-relaxed">
-                        {m.formula || m.content}
+                      <div className="text-xs text-slate-600 bg-slate-50 rounded-md px-3 py-2 whitespace-pre-wrap break-words leading-relaxed">
+                        {formatMemoSentences(m.formula || m.content)}
                       </div>
                     )}
 
@@ -1012,8 +1013,8 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
                       </div>
                     ) : (
                       t.detail && (
-                        <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap leading-relaxed bg-slate-50 rounded-md px-2.5 py-1.5">
-                          {t.detail}
+                        <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap break-words leading-relaxed bg-slate-50 rounded-md px-2.5 py-1.5">
+                          {formatMemoSentences(t.detail)}
                         </div>
                       )
                     )}

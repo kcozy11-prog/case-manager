@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { todayStr } from "../utils";
 import { parseBatch, validateBatch, defaultSelectedIds, isSelectableStatus, describeItem, opLabel } from "../claudeInbox";
+import { formatMemoSentences } from "../memoFormat";
 import {
   clearBatchDismissedKeys,
   dismissItemKey,
@@ -567,7 +568,7 @@ export default function ClaudeInboxModal({
                                 </button>
                               </div>
                               {d.meta && <div className="text-xs text-slate-500">{d.meta}</div>}
-                              {d.body && <div className={`text-xs text-slate-600 whitespace-pre-wrap break-words ${isCreate ? "" : "line-clamp-3"}`}>{d.body}</div>}
+                              {d.body && <div className={`text-xs text-slate-600 whitespace-pre-wrap break-words leading-relaxed ${isCreate ? "" : "line-clamp-6"}`}>{formatMemoSentences(d.body)}</div>}
                               {r.norm?.basis && <div className="text-[11px] text-slate-400 break-words">근거: {r.norm.basis}</div>}
                               {r.errors.map((m, i) => <div key={`e${i}`} className="text-[11px] text-red-600">✗ {m}</div>)}
                               {r.warnings.map((m, i) => <div key={`w${i}`} className="text-[11px] text-amber-700">⚠ {m}</div>)}

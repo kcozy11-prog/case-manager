@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { sortPendingTodos } from "../todoSort";
 import { getDueDateLabel, getTodoCardTone, isOverdueTodo } from "../todoUi";
+import { formatMemoSentences } from "../memoFormat";
 import { todayStr } from "../utils";
 import { markTodoDone, markTodoPending } from "../caseLink";
 import { isBriefDraftingTodo, moveTodoToBrief } from "../todoBrief";
@@ -77,7 +78,7 @@ function TodoRow({ t, onToggleDone, onDelete, onStartEdit, onPush, pushing, push
         </div>
         {t.details && (
           <div className={`text-xs whitespace-pre-wrap break-words leading-relaxed ${t.done ? "text-slate-300" : "text-slate-500"}`}>
-            {t.details}
+            {formatMemoSentences(t.details)}
           </div>
         )}
         <div className="flex items-center gap-2 mt-0.5 flex-wrap">
