@@ -245,7 +245,8 @@ export function inferCaseType(caseNumber, court, title) {
 }
 
 // 기일 유형 키워드 (긴 키워드 우선 매칭)
-const HEARING_TYPES = ["변론준비", "공판준비", "증인신문", "변론", "조정", "선고", "공판", "결정", "심문", "감정", "검증"];
+const HEARING_TYPES = ["변론준비", "공판준비", "증인신문", "피의자신문", "고소인신문", "변론", "조정", "선고", "공판", "결정", "심문", "감정", "검증"];
+const DIRECT_HEARING_TYPES = new Set(["피의자신문", "고소인신문"]);
 
 function extractHearingType(text) {
   for (const t of HEARING_TYPES) {
@@ -362,7 +363,9 @@ export function mergeCalendarEventIntoCase(caseObj, ev, { today, makeId = () => 
   const hType = lbox ? lbox.hearingType : extractHearingType(summary);
   const officialCat = !hType ? inferOfficialCategory(summary) : "";
   const isOfficialOnCase = Boolean(!hType && officialCat);
-  const hearingType = hType ? hType + "기일" : (officialCat || "기일");
+  const hearingType = hType
+    ? (DIRECT_HEARING_TYPES.has(hType) ? hType : hType + "기일")
+    : (officialCat || "기일");
   const locationInfo = lbox
     ? (lbox.location ? `${lbox.court} ${lbox.location}` : lbox.court)
     : (isOfficialOnCase ? String(ev.location || summary).trim() : "");

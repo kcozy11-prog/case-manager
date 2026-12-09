@@ -19,7 +19,7 @@ export const OFFICIAL_KEYWORDS = [...MEETING_KEYWORDS, ...OFFICIAL_OTHER_KEYWORD
 
 export const OFFICIAL_CATEGORIES = ["회의", "공적 일정"];
 
-const COURT_HEARING_RE = /(변론준비|공판준비|증인신문|변론|조정|선고|공판|심문|감정|검증|기일)/;
+const COURT_HEARING_RE = /(변론준비|공판준비|증인신문|피의자신문|고소인신문|참고인신문|변론|조정|선고|공판|심문|감정|검증|기일)/;
 const COURT_ORG_RE = /(지방법원|고등법원|가정법원|행정법원|회생법원|지방검찰청|검찰청|경찰서|지원)/;
 
 const SCHEDULE_FIELDS = ["summary", "date", "time", "location", "start"];

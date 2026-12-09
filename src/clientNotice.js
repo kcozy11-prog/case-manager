@@ -32,7 +32,7 @@ function formatKoTime(timeStr) {
 function needsClientAttendance(caseObj, hearing) {
   const type = String(caseObj?.type || "");
   const hType = String(hearing?.type || "");
-  if (/조사|공판|본인신문|당사자신문|조정/.test(hType)) return true;
+  if (/조사|공판|피의자신문|고소인신문|본인신문|당사자신문|조정/.test(hType)) return true;
   if (/형사\(피의\)|형사\(재판\)/.test(type) && !/준비기일/.test(hType)) return true;
   return false;
 }

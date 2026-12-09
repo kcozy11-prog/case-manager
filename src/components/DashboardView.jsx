@@ -119,7 +119,7 @@ export default function DashboardView({
           dday: d,
           title: isOff ? (h.summary || c.title) : c.title,
           sub: isOff
-            ? [c.title, h.result].filter(Boolean).join(" / ")
+            ? ([h.summary ? c.title : "", h.result].filter(Boolean).join(" / ") || h.type || "공적 일정")
             : `${h.type || "기일"}${c.court || h.result ? ` (${[c.court, h.result].filter(Boolean).join(" ")})` : ""}`,
           caseObj: c,
           caseId: c.id,

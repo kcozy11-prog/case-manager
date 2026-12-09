@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { hearingMemoText, setHearingMemo } from "./hearingUtils.js";
+import { HEARING_TYPE_OPTIONS, hearingMemoText, setHearingMemo } from "./hearingUtils.js";
 
 test("setHearingMemo adds memo to any hearing type including 변론기일", () => {
   const hearings = [
@@ -27,4 +27,11 @@ test("setHearingMemo clears memo when saved blank", () => {
 test("hearingMemoText normalizes missing memo", () => {
   assert.equal(hearingMemoText({ type: "변론기일" }), "");
   assert.equal(hearingMemoText({ memo: "메모" }), "메모");
+});
+
+test("HEARING_TYPE_OPTIONS includes 피의자신문, 고소인신문, 회의 before 직접 입력", () => {
+  assert.equal(HEARING_TYPE_OPTIONS.includes("피의자신문"), true);
+  assert.equal(HEARING_TYPE_OPTIONS.includes("고소인신문"), true);
+  assert.equal(HEARING_TYPE_OPTIONS.includes("회의"), true);
+  assert.equal(HEARING_TYPE_OPTIONS.at(-1), "직접 입력");
 });

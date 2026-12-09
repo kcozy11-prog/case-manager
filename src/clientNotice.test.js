@@ -34,3 +34,14 @@ test("형사 공판기일은 자동으로 의뢰인 출석 안내 문구로 생�
   assert.match(res.kakaoText, /함께 출석하셔야 하는 자리/);
   assert.match(res.kakaoText, /오전 10시 30분/);
 });
+
+test("피의자신문과 고소인신문은 사건유형과 무관하게 의뢰인 출석 안내 문구로 생성한다", () => {
+  for (const hType of ["피의자신문", "고소인신문"]) {
+    const res = buildClientNotice({
+      kind: "hearing_scheduled",
+      caseObj: { title: "사기 고소", type: "형사(고소)", client: "김철수", court: "강남경찰서" },
+      hearing: { date: "2026-12-15", time: "14:00", type: hType },
+    });
+    assert.match(res.kakaoText, /함께 출석하셔야 하는 자리/);
+  }
+});

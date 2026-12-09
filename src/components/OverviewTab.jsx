@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { dday, fmtDate, fmtMoney, todayStr, STAGES } from "../utils";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE, TIMELINE_ACTIVITY_TYPES, setTimelineActivityType, collectTimelineActivityTypes } from "../timelineActivity";
 import { DdayBadge } from "./Badges";
-import { hearingMemoText, setHearingMemo } from "../hearingUtils";
+import { HEARING_TYPE_OPTIONS, hearingMemoText, setHearingMemo } from "../hearingUtils";
 import {
   DEADLINE_RULES,
   calculateStatutoryDeadline,
@@ -157,7 +157,6 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
   const [showCompletedDeadlines, setShowCompletedDeadlines] = useState(false);
 
   // ── 기일 추가 상태 ──
-  const HEARING_TYPES = ["변론기일", "변론준비기일", "조정기일", "심문기일", "공판기일", "선고기일", "직접 입력"];
   const [newHearing, setNewHearing] = useState({ type: "변론기일", customType: "", date: "", time: "", result: "" });
   const [editingHearingMemoId, setEditingHearingMemoId] = useState(null);
   const [editingHearingMemo, setEditingHearingMemo] = useState("");
@@ -661,7 +660,7 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
               onChange={(e) => setNewHearing((p) => ({ ...p, type: e.target.value }))}
               aria-label="기일 유형"
             >
-              {HEARING_TYPES.map((t) => <option key={t}>{t}</option>)}
+              {HEARING_TYPE_OPTIONS.map((t) => <option key={t}>{t}</option>)}
             </select>
             {newHearing.type === "직접 입력" && (
               <input
@@ -688,7 +687,13 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
             />
             <input
               className="input-sm flex-1 min-w-[120px]"
-              placeholder="법정/장소 (선택)"
+              placeholder={
+                newHearing.type === "회의"
+                  ? "장소/안건 (선택)"
+                  : newHearing.type === "피의자신문" || newHearing.type === "고소인신문"
+                    ? "수사기관/장소 (선택)"
+                    : "법정/장소 (선택)"
+              }
               value={newHearing.result}
               onChange={(e) => setNewHearing((p) => ({ ...p, result: e.target.value }))}
             />

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { syncEventsWithCases, mergeCalendarEventIntoCase } from "./calendarSync.js";
 import {
   inferOfficialCategory,
+  isNonHearingEventType,
   isOfficialScheduleSummary,
   officialFromEvent,
   officialPatch,
@@ -96,4 +97,21 @@ test("월간 캘린더와 CSV에서 기일, 회의/공적 일정, 상담이 별�
   assert.match(csv, /기일/);
   assert.match(csv, /회의/);
   assert.match(csv, /상담/);
+});
+
+test("피의자신문과 고소인신문은 기일로 보호되고 회의는 사건 내 회의 일정으로 구분된다", () => {
+  assert.equal(isOfficialScheduleSummary("홍길동 피의자신문 협의"), false);
+  assert.equal(isOfficialScheduleSummary("김철수 고소인신문 면담"), false);
+  assert.equal(isNonHearingEventType({ type: "피의자신문" }), false);
+  assert.equal(isNonHearingEventType({ type: "고소인신문" }), false);
+  assert.equal(isNonHearingEventType({ type: "회의" }), true);
+
+  const base = { id: "c1", title: "사기 고소", hearings: [], memos: [], timeline: [] };
+  const r1 = mergeCalendarEventIntoCase(base, lbox({ id: "ev-p", summary: "홍길동 피의자신문" }), { today: "2026-12-10", makeId: () => 1 });
+  assert.equal(r1.caseObj.hearings[0].type, "피의자신문");
+  assert.equal(r1.caseObj.hearings[0].scheduleKind, undefined);
+
+  const r2 = mergeCalendarEventIntoCase(base, lbox({ id: "ev-c", summary: "김철수 고소인신문" }), { today: "2026-12-10", makeId: () => 2 });
+  assert.equal(r2.caseObj.hearings[0].type, "고소인신문");
+  assert.equal(r2.caseObj.hearings[0].scheduleKind, undefined);
 });
