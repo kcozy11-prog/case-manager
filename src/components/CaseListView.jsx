@@ -57,7 +57,7 @@ export default function CaseListView({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
+    <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
       {/* 상단 제목과 액션 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -319,19 +319,31 @@ export default function CaseListView({
 
       {/* 데스크톱 전체 폭 테이블 (흰 바탕 + 얇은 가로선, 컬러셀 없음) */}
       <div className="hidden md:block bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
-        <table className="w-full text-left border-collapse min-w-[920px]">
+        <table className="w-full text-left border-collapse table-fixed min-w-[1140px]">
+          <colgroup>
+            <col className="w-[3%]" />
+            <col className="w-[7.5%]" />
+            <col className="w-[10%]" />
+            <col className="w-[29.5%]" />
+            <col className="w-[7%]" />
+            <col className="w-[6.5%]" />
+            <col className="w-[7.5%]" />
+            <col className="w-[8.5%]" />
+            <col className="w-[10%]" />
+            <col className="w-[10.5%]" />
+          </colgroup>
           <thead>
             <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-              <th className="py-3 pl-4 pr-2 w-10 text-center">★</th>
-              <th className="py-3 px-2 w-24 whitespace-nowrap">구분</th>
-              <th className="py-3 px-3 w-40 whitespace-nowrap">관할기관</th>
-              <th className="py-3 px-3">사건번호와 사건명</th>
-              <th className="py-3 px-3 w-32 whitespace-nowrap">재판부/담당</th>
-              <th className="py-3 px-2 w-28 whitespace-nowrap">지위</th>
-              <th className="py-3 px-3 w-24 whitespace-nowrap">의뢰인</th>
-              <th className="py-3 px-3 w-28 whitespace-nowrap">상대방</th>
-              <th className="py-3 px-3 w-40 whitespace-nowrap">다음 기일</th>
-              <th className="py-3 pl-3 pr-4 w-40 whitespace-nowrap">다음 기한</th>
+              <th className="py-3 pl-3 pr-1 text-center whitespace-nowrap">★</th>
+              <th className="py-3 px-1.5 whitespace-nowrap">구분</th>
+              <th className="py-3 px-2 whitespace-nowrap">관할기관</th>
+              <th className="py-3 px-3 whitespace-nowrap">사건번호와 사건명</th>
+              <th className="py-3 px-2 whitespace-nowrap">재판부/담당</th>
+              <th className="py-3 px-1.5 whitespace-nowrap">지위</th>
+              <th className="py-3 px-2 whitespace-nowrap">의뢰인</th>
+              <th className="py-3 px-2 whitespace-nowrap">상대방</th>
+              <th className="py-3 px-2 whitespace-nowrap">다음 기일</th>
+              <th className="py-3 pl-2 pr-3 whitespace-nowrap">다음 기한</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
@@ -362,7 +374,7 @@ export default function CaseListView({
                     className="hover:bg-slate-50/90 cursor-pointer transition-colors"
                   >
                     <td
-                      className="py-3.5 pl-4 pr-2 text-center"
+                      className="py-3 pl-3 pr-1 align-top text-center"
                       onClick={(e) => {
                         e.stopPropagation();
                         onToggleStar(c);
@@ -378,71 +390,77 @@ export default function CaseListView({
                         ★
                       </button>
                     </td>
-                    <td className="py-3.5 px-2 align-top">
+                    <td className="py-3 px-1.5 align-top">
                       <TypeBadge type={c.type} />
                       {c.status === "종결" && (
                         <div className="mt-1 text-[10px] text-slate-400 font-medium">종결</div>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 align-top">
-                      <div className="text-xs font-medium text-slate-700 truncate max-w-[140px]">
+                    <td className="py-3 px-2 align-top">
+                      <div className="text-xs font-medium text-slate-700 leading-snug break-keep break-words">
                         {c.court || "—"}
                       </div>
                       {c.stage && c.stage !== "법원" && (
-                        <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500">
+                        <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-500 whitespace-nowrap">
                           {c.stage} 단계
                         </span>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 align-top">
+                    <td className="py-3 px-3 align-top">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {c.caseNumber && c.caseNumber !== "—" && (
-                          <span className="text-xs font-bold text-slate-900 underline decoration-slate-300 underline-offset-2">
+                          <span className="text-xs font-bold text-slate-900 underline decoration-slate-300 underline-offset-2 whitespace-nowrap">
                             {c.caseNumber}
                           </span>
                         )}
                         {c.collaboration && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-semibold">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-semibold whitespace-nowrap">
                             {c.collaboration}
                           </span>
                         )}
                         {pendingTodosCount > 0 && (
                           <span
-                            className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold"
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold whitespace-nowrap"
                             title={`미완료 할 일 ${pendingTodosCount}건`}
                           >
                             할 일 {pendingTodosCount}
                           </span>
                         )}
                       </div>
-                      <div className="text-sm font-semibold text-slate-800 mt-0.5 leading-snug">
+                      <div className="text-sm font-semibold text-slate-800 mt-0.5 leading-snug break-keep break-words">
                         {c.title}
                       </div>
                       {c.issueMemo && (
-                        <div className="text-[11px] text-slate-400 truncate max-w-[260px] mt-0.5">
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5" title={c.issueMemo}>
                           {c.issueMemo}
                         </div>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 align-top text-xs text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-2 align-top text-xs text-slate-600 leading-snug break-keep break-words">
                       {c.division || "—"}
                     </td>
-                    <td className="py-3.5 px-2 align-top text-xs text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-1.5 align-top text-xs text-slate-600 leading-snug break-keep break-words">
                       {c.partyRole || "—"}
                     </td>
-                    <td className="py-3.5 px-3 align-top text-xs font-medium text-slate-800 whitespace-nowrap">
+                    <td className="py-3 px-2 align-top text-xs font-medium text-slate-800 leading-snug break-keep break-words">
                       {c.client || "—"}
                     </td>
-                    <td className="py-3.5 px-3 align-top text-xs text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-2 align-top text-xs text-slate-600 leading-snug break-keep break-words">
                       {c.opponent || "—"}
                     </td>
-                    <td className="py-3.5 px-3 align-top">
+                    <td className="py-3 px-2 align-top">
                       {nextHearing ? (
                         <div>
-                          <div className="text-xs font-medium text-slate-800 tabular-nums">
-                            {fmtDate(nextHearing.date)}{nextHearing.time ? ` ${nextHearing.time}` : ""}
+                          <div className="text-xs font-medium text-slate-800 tabular-nums flex flex-wrap gap-x-1 leading-snug">
+                            <span className="whitespace-nowrap">{fmtDate(nextHearing.date)}</span>
+                            {nextHearing.time && (
+                              <span className="whitespace-nowrap text-slate-500">{nextHearing.time}</span>
+                            )}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate max-w-[140px]">
+                          <div
+                            className="text-[11px] text-slate-500 leading-snug break-keep break-words line-clamp-2 mt-0.5"
+                            title={`${nextHearing.type}${nextHearing.result ? ` (${nextHearing.result})` : ""}`}
+                          >
                             {nextHearing.type}
                             {nextHearing.result ? ` (${nextHearing.result})` : ""}
                           </div>
@@ -451,11 +469,11 @@ export default function CaseListView({
                         <span className="text-xs text-slate-300">—</span>
                       )}
                     </td>
-                    <td className="py-3.5 pl-3 pr-4 align-top">
+                    <td className="py-3 pl-2 pr-3 align-top">
                       {nextDeadline ? (
                         <div>
                           <div
-                            className={`text-xs font-bold tabular-nums whitespace-nowrap flex items-center gap-1 ${
+                            className={`text-xs font-bold tabular-nums flex flex-wrap items-center gap-x-1 gap-y-0.5 leading-snug ${
                               dlDday !== null && dlDday <= 3 ? "text-rose-600" : "text-amber-600"
                             }`}
                           >
@@ -465,7 +483,10 @@ export default function CaseListView({
                             </span>
                             {dlUnconfirmed && <span title="담당 변호사 미확인">⚠</span>}
                           </div>
-                          <div className="text-[11px] text-slate-600 truncate max-w-[155px] mt-0.5">
+                          <div
+                            className="text-[11px] text-slate-600 leading-snug break-keep break-words line-clamp-2 mt-0.5"
+                            title={nextDeadline.title}
+                          >
                             {nextDeadline.title}
                           </div>
                         </div>
