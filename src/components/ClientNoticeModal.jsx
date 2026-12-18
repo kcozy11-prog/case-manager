@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { NOTICE_KINDS, buildClientNotice } from "../clientNotice";
+import { NOTICE_KINDS, buildClientNotice, detectClientEntityType } from "../clientNotice";
 
 export default function ClientNoticeModal({ caseObj, hearing = null, initialKind = "hearing_scheduled", onClose }) {
   const [kind, setKind] = useState(initialKind);
   const [channel, setChannel] = useState("kakao"); // kakao | email
   const [clientAttend, setClientAttend] = useState(null); // null = auto
+  const [clientEntityType, setClientEntityType] = useState(() => detectClientEntityType(caseObj));
+  const [feeAmount, setFeeAmount] = useState(() => (caseObj?.retainer?.amount ? String(caseObj.retainer.amount) : ""));
   const [copied, setCopied] = useState(false);
 
   const generated = buildClientNotice({
@@ -12,6 +14,8 @@ export default function ClientNoticeModal({ caseObj, hearing = null, initialKind
     caseObj,
     hearing,
     clientAttend,
+    clientEntityType,
+    feeAmount,
   });
 
   const [kakaoDraft, setKakaoDraft] = useState(generated.kakaoText);
@@ -19,12 +23,17 @@ export default function ClientNoticeModal({ caseObj, hearing = null, initialKind
   const [emailBody, setEmailBody] = useState(generated.emailBody);
 
   useEffect(() => {
-    const next = buildClientNotice({ kind, caseObj, hearing, clientAttend });
+    setClientEntityType(detectClientEntityType(caseObj));
+    setFeeAmount(caseObj?.retainer?.amount ? String(caseObj.retainer.amount) : "");
+  }, [caseObj]);
+
+  useEffect(() => {
+    const next = buildClientNotice({ kind, caseObj, hearing, clientAttend, clientEntityType, feeAmount });
     setKakaoDraft(next.kakaoText);
     setEmailSubject(next.emailSubject);
     setEmailBody(next.emailBody);
     setCopied(false);
-  }, [kind, caseObj, hearing, clientAttend]);
+  }, [kind, caseObj, hearing, clientAttend, clientEntityType, feeAmount]);
 
   const copyText = async (text) => {
     try {
@@ -84,7 +93,7 @@ export default function ClientNoticeModal({ caseObj, hearing = null, initialKind
 
             <select
               className="input-sm"
-              style={{ width: "150px" }}
+              style={{ width: "165px" }}
               value={kind}
               onChange={(e) => setKind(e.target.value)}
               aria-label="안내 유형"
@@ -116,6 +125,45 @@ export default function ClientNoticeModal({ caseObj, hearing = null, initialKind
                 />
                 <span>의뢰인 함께 출석</span>
               </label>
+            </div>
+          )}
+
+          {kind === "fee_deposit" && (
+            <div className="flex items-center justify-between gap-3 flex-wrap text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              <div className="flex items-center gap-3">
+                <span className="font-medium text-slate-700">증빙 구분</span>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="client-entity"
+                    checked={clientEntityType === "corp"}
+                    onChange={() => setClientEntityType("corp")}
+                  />
+                  <span>법인 (세금계산서)</span>
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="client-entity"
+                    checked={clientEntityType === "individual"}
+                    onChange={() => setClientEntityType("individual")}
+                  />
+                  <span>개인 (현금영수증)</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">착수금</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="input-sm text-right"
+                  style={{ width: "120px" }}
+                  value={feeAmount}
+                  onChange={(e) => setFeeAmount(e.target.value.replace(/[^\d]/g, ""))}
+                  placeholder="예 4400000"
+                />
+                <span className="text-slate-500">원</span>
+              </div>
             </div>
           )}
 

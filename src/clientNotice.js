@@ -37,13 +37,33 @@ function needsClientAttendance(caseObj, hearing) {
   return false;
 }
 
+export const DEFAULT_FEE_ACCOUNT = "KEB하나은행 102-910063-57904 (예금주 법무법인 이신)";
+
 export const NOTICE_KINDS = [
   { id: "hearing_scheduled", label: "기일 지정 안내" },
   { id: "hearing_changed", label: "기일 변경 안내" },
   { id: "hearing_result", label: "기일 결과 보고" },
   { id: "brief_submitted", label: "서면 제출 안내" },
+  { id: "fee_deposit", label: "수임료 입금 안내" },
   { id: "progress_update", label: "진행 상황 안내" },
 ];
+
+export function detectClientEntityType(caseObj = {}) {
+  const receiptType = String(caseObj?.retainer?.receiptType || "");
+  if (receiptType === "세금계산서") return "corp";
+  if (receiptType === "현금영수증") return "individual";
+  const name = String(caseObj?.client || "");
+  if (/주식회사|\(주\)|유한회사|재단법인|사단법인|합자회사|입주자대표회의|관리단|종중|조합|협회/.test(name)) {
+    return "corp";
+  }
+  return "individual";
+}
+
+function formatMoneyKo(amount) {
+  const n = Number(String(amount ?? "").replace(/[^\d]/g, ""));
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return `${n.toLocaleString("ko-KR")}원`;
+}
 
 /**
  * 의뢰인 카톡/문자용 및 이메일용 안내 초안을 생성한다.
@@ -55,6 +75,10 @@ export function buildClientNotice({
   briefTitle = "",
   progressText = "",
   clientAttend = null,
+  clientEntityType = null, // "corp" | "individual" | null(auto)
+  feeAmount = null,
+  feeLabel = "착수금",
+  bankAccount = DEFAULT_FEE_ACCOUNT,
   greeting = "",
   firmName = "법무법인 이신",
 } = {}) {
@@ -126,6 +150,36 @@ export function buildClientNotice({
       `${clientName ? `${clientName}님, 안녕하세요.` : "안녕하세요."} ${firmName}입니다.`,
       `${caseLabel} 사건의 ${docName}을 제출 완료하여 안내드립니다.`,
       "추가 진행 사항이 확인되는 대로 다시 말씀드리겠습니다.",
+    ].join("\n\n");
+  } else if (kind === "fee_deposit") {
+    const entity = clientEntityType || detectClientEntityType(caseObj);
+    const rawAmount = feeAmount !== null && feeAmount !== "" ? feeAmount : caseObj?.retainer?.amount;
+    const amountText = formatMoneyKo(rawAmount);
+    const amountLine = amountText ? `${feeLabel} ${amountText}(부가가치세 포함)` : `${feeLabel} (금액 입력 필요)`;
+    const receiptKakao =
+      entity === "corp"
+        ? "입금 후 전자세금계산서 발행을 위해 사업자등록증과 수령하실 이메일 주소를 함께 전달해 주시면 처리해 드리겠습니다."
+        : "입금 후 현금영수증 발행이 필요하시면 받으실 휴대폰번호나 사업자등록번호를 함께 알려주시면 처리해 드리겠습니다.";
+    const receiptEmail =
+      entity === "corp"
+        ? "입금 확인 후 전자세금계산서를 발행해 드릴 예정이오니, 사업자등록증과 계산서를 수령하실 이메일 주소를 회신해 주시면 감사하겠습니다."
+        : "입금 확인 후 현금영수증 발행이 필요하시면 발행받으실 휴대폰번호(또는 사업자등록번호)를 회신해 주시면 감사하겠습니다.";
+
+    kakaoText = [
+      `${salutation} ${caseLabel ? `${caseLabel} ` : ""}사건위임약정서 저희 법인 날인본을 전달드립니다.`,
+      `내용 확인하신 뒤 날인하신 사본(스캔본이나 사진)을 회신해 주시고, ${amountLine}은 아래 계좌로 입금해 주시면 됩니다.`,
+      `입금계좌 ${bankAccount}`,
+      receiptKakao,
+    ].join("\n\n");
+
+    emailSubject = `[${firmName}] ${caseLabel ? `${caseLabel} ` : ""}사건위임약정서 송부 및 ${feeLabel} 입금 안내`;
+    emailBody = [
+      `${clientName ? `${clientName}님, 안녕하세요.` : "안녕하세요."} ${firmName} 김명진 변호사입니다.`,
+      `${caseLabel ? `${caseLabel} ` : ""}사건위임약정서 법무법인 날인본을 첨부하여 전달드립니다.`,
+      `약정서 내용을 확인하신 뒤 서명 또는 날인하신 사본을 메일이나 카카오톡으로 회신해 주시고, ${amountLine}을 아래 계좌로 입금해 주시면 확인 후 바로 업무를 진행하겠습니다.`,
+      `입금계좌 ${bankAccount}\n입금금액 ${amountLine}`,
+      receiptEmail,
+      "감사합니다.\n김명진 드림",
     ].join("\n\n");
   } else {
     const body = progressText || `${caseLabel} 사건 진행 상황을 안내드립니다.`;

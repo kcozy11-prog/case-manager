@@ -45,3 +45,37 @@ test("피의자신문과 고소인신문은 사건유형과 무관하게 의뢰�
     assert.match(res.kakaoText, /함께 출석하셔야 하는 자리/);
   }
 });
+
+test("수임료 입금 안내: 법인 의뢰인은 세금계산서 문구로 자동 생성하고 금지 기호가 없다", () => {
+  const res = buildClientNotice({
+    kind: "fee_deposit",
+    caseObj: {
+      title: "중개수수료",
+      caseNumber: "2026가단212297",
+      client: "주식회사 나스필코리아",
+      clientEmail: "naspil@naspil.co.kr",
+      retainer: { amount: 4400000, receiptType: "세금계산서" },
+    },
+  });
+  assert.match(res.kakaoText, /4,400,000원\(부가가치세 포함\)/);
+  assert.match(res.kakaoText, /KEB하나은행 102-910063-57904 \(예금주 법무법인 이신\)/);
+  assert.match(res.kakaoText, /전자세금계산서/);
+  assert.equal(res.kakaoText.includes(":"), false);
+  assert.equal(res.kakaoText.includes("·"), false);
+  assert.equal(res.kakaoText.includes("「"), false);
+  assert.equal(res.emailBody.includes(":"), false);
+  assert.match(res.emailSubject, /사건위임약정서 송부 및 착수금 입금 안내/);
+});
+
+test("수임료 입금 안내: 개인 의뢰인은 현금영수증 문구로 자동 생성한다", () => {
+  const res = buildClientNotice({
+    kind: "fee_deposit",
+    caseObj: {
+      title: "대여금",
+      client: "홍길동",
+      retainer: { amount: 3300000 },
+    },
+  });
+  assert.match(res.kakaoText, /3,300,000원\(부가가치세 포함\)/);
+  assert.match(res.kakaoText, /현금영수증/);
+});
