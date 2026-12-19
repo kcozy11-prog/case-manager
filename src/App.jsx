@@ -1932,7 +1932,7 @@ export default function App() {
         ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 3px; }
       `}</style>
 
-      <div className="flex h-[100dvh] overflow-hidden" style={{ background: "#F5F7FA", minHeight: "100vh" }}>
+      <div className="flex h-[100dvh] overflow-hidden" style={{ background: "#F5F7FA" }}>
         {/* 좌측 고정 네이비 사이드바 */}
         <SidebarNav
           activeView={navHighlight}
@@ -2155,7 +2155,7 @@ export default function App() {
             {activeView === "cases" && caseListMode === "split" && (
               <div className="flex flex-1 min-h-0">
                 {/* 분할 보기 좌측 목록 */}
-                <div className={`${mobileView === "list" ? "flex" : "hidden"} md:flex w-full md:w-80 flex-shrink-0 bg-white border-r border-slate-200 flex-col`}>
+                <div className={`${mobileView === "list" ? "flex" : "hidden"} md:flex w-full md:w-80 flex-shrink-0 bg-white border-r border-slate-200 flex-col min-h-0`}>
                   <div className="p-3 border-b border-slate-100 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-800">사건 분할 보기 ({filtered.length})</span>
@@ -2231,7 +2231,7 @@ export default function App() {
                 </div>
 
                 {/* 분할 보기 우측 상세 */}
-                <div className={`${mobileView === "detail" ? "flex" : "hidden"} md:flex flex-1 min-w-0 flex-col overflow-hidden`}>
+                <div className={`${mobileView === "detail" ? "flex" : "hidden"} md:flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden`}>
                   <CaseDetailPanel
                     selected={selected}
                     activeTab={activeTab}

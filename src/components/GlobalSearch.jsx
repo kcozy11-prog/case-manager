@@ -28,17 +28,43 @@ export default function GlobalSearch({ cases, standaloneTodos = [], onClose, onO
 
     for (const c of cases) {
       const matches = [];
-      if (hit(c.title) || hit(c.client) || hit(c.opponent) || hit(c.caseNumber) || hit(c.court) || hit(c.collaboration)) {
-        matches.push({ area: "사건정보", tab: "overview", snippet: [c.collaboration, c.client, c.opponent, c.caseNumber].filter(Boolean).join(" · ") });
+      if (
+        hit(c.title) ||
+        hit(c.client) ||
+        hit(c.clientContact) ||
+        hit(c.opponent) ||
+        hit(c.opponentCounsel) ||
+        hit(c.caseNumber) ||
+        hit(c.receiptNumber) ||
+        hit(c.court) ||
+        hit(c.collaboration)
+      ) {
+        matches.push({
+          area: "사건정보",
+          tab: "overview",
+          snippet: [c.court, c.division, c.collaboration, c.client, c.opponent, c.caseNumber].filter(Boolean).join(" / "),
+        });
+      }
+      if (hit(c.division) || hit(c.manager) || hit(c.managerOrg) || hit(c.managerContact)) {
+        const contactLine = [
+          c.division,
+          [c.manager, c.managerOrg, c.managerContact].filter(Boolean).join(" "),
+        ]
+          .filter(Boolean)
+          .join(" / ");
+        matches.push({ area: "담당/수사관", tab: "overview", snippet: snip(contactLine) });
+      }
+      if (hit(c.issueMemo)) {
+        matches.push({ area: "쟁점메모", tab: "overview", snippet: snip(c.issueMemo) });
       }
       (c.memos || []).forEach(m => {
-        if (hit(m.title) || hit(m.content)) matches.push({ area: `메모·${m.category}`, tab: "overview", snippet: snip(`${m.title} ${m.content || ""}`) });
+        if (hit(m.title) || hit(m.content)) matches.push({ area: `메모 ${m.category || ""}`.trim(), tab: "overview", snippet: snip(`${m.title} ${m.content || ""}`) });
       });
       (c.timeline || []).forEach(t => {
-        if (hit(t.content)) matches.push({ area: "진행경과", tab: "overview", snippet: snip(t.content) });
+        if (hit(t.content) || hit(t.detail)) matches.push({ area: "진행경과", tab: "overview", snippet: snip(`${t.content || ""} ${t.detail || ""}`.trim()) });
       });
       (c.briefs || []).forEach(b => {
-        if (hit(b.title)) matches.push({ area: b.status === "submitted" ? "서면·제출" : "서면·대기", tab: "briefs", snippet: b.title });
+        if (hit(b.title)) matches.push({ area: b.status === "submitted" ? "서면 제출" : "서면 대기", tab: "briefs", snippet: b.title });
       });
       (c.todos || []).forEach(t => {
         if (hit(t.text) || hit(t.details)) matches.push({ area: "할 일", tab: "todos", snippet: snip(`${t.text} ${t.details || ""}`) });
@@ -67,16 +93,16 @@ export default function GlobalSearch({ cases, standaloneTodos = [], onClose, onO
   const totalHits = results.reduce((n, r) => n + r.matches.length, 0) + standaloneMatches.length;
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-start justify-center z-50 p-4 pt-[10vh]" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/40 flex items-start justify-center z-50 p-3 sm:p-4 pt-4 sm:pt-[10vh]" onClick={onClose}>
       <div className="bg-white rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
         <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-100">
           <span className="text-slate-400">🔍</span>
           <input ref={inputRef} value={q} onChange={e => setQ(e.target.value)}
             className="flex-1 outline-none text-sm text-slate-700"
-            placeholder="모든 사건의 메모·경과·서면·할일 검색…" />
+            placeholder="사건명, 담당 수사관, 전화번호, 메모, 진행경과 검색…" />
           <button onClick={onClose} className="text-slate-300 hover:text-slate-600 text-lg leading-none">✕</button>
         </div>
-        <div className="max-h-[60vh] overflow-y-auto">
+        <div className="max-h-[70dvh] sm:max-h-[60vh] overflow-y-auto overscroll-y-contain">
           {q.trim() && (
             <div className="px-4 py-1.5 text-xs text-slate-400 border-b border-slate-50">
               사건 {results.length}개 · 일반 할 일 {standaloneMatches.length}건 · 총 {totalHits}건 일치

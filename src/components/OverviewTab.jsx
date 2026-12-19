@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { dday, fmtDate, fmtMoney, todayStr, STAGES, COLLABORATION_PRESETS } from "../utils";
+import { dday, fmtDate, fmtMoney, todayStr, STAGES, COLLABORATION_PRESETS, MEMO_CAT_STYLE } from "../utils";
 import { getTimelineActivity, DEFAULT_TIMELINE_ACTIVITY_TYPE, TIMELINE_ACTIVITY_TYPES, setTimelineActivityType, collectTimelineActivityTypes } from "../timelineActivity";
 import { DdayBadge } from "./Badges";
+import PhoneChips from "./PhoneChips";
 import { HEARING_TYPE_OPTIONS, hearingMemoText, setHearingMemo } from "../hearingUtils";
 import {
   DEADLINE_RULES,
@@ -16,13 +17,17 @@ import { formatMemoSentences } from "../memoFormat";
 
 const RULE_GROUPS = ["민사", "강제집행", "가사", "행정", "형사", "회생/파산"];
 
-function DetailRow({ label, value, sub }) {
+function DetailRow({ label, value, sub, phoneSource = "", detectPhones = false, emphasize = false }) {
+  const phonesText = detectPhones ? (phoneSource || [value, sub].filter(Boolean).join(" ")) : "";
   return (
     <div className="flex items-start justify-between gap-3 py-1.5 text-xs border-b border-slate-100 last:border-b-0">
-      <span className="text-slate-400 flex-shrink-0 w-20">{label}</span>
+      <span className="text-slate-400 flex-shrink-0 w-24 pt-0.5">{label}</span>
       <div className="text-right min-w-0 flex-1">
-        <div className="text-slate-800 font-medium break-words">{value || "—"}</div>
-        {sub && <div className="text-[11px] text-slate-400 mt-0.5 break-words">{sub}</div>}
+        <div className={`break-words whitespace-pre-wrap ${emphasize && value ? "text-slate-900 font-semibold" : "text-slate-800 font-medium"}`}>
+          {value || "—"}
+        </div>
+        {sub && <div className="text-[11px] text-slate-500 mt-0.5 break-words">{sub}</div>}
+        {phonesText && <PhoneChips text={phonesText} compact align="right" className="mt-1" />}
       </div>
     </div>
   );
@@ -181,6 +186,7 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
   const [divisionDraft, setDivisionDraft] = useState(c.division || "");
   const [issueMemoDraft, setIssueMemoDraft] = useState(c.issueMemo || "");
   const [savedMemoFlash, setSavedMemoFlash] = useState(false);
+  const [mobileQuickEditOpen, setMobileQuickEditOpen] = useState(false);
   const prevCaseIdRef = useRef(c.id);
 
   useEffect(() => {
@@ -189,6 +195,7 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
       setDivisionDraft(c.division || "");
       setIssueMemoDraft(c.issueMemo || "");
       setSavedMemoFlash(false);
+      setMobileQuickEditOpen(false);
     }
   }, [c.id, c.division, c.issueMemo]);
 
@@ -395,6 +402,9 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
   const completedDeadlines = (c.memos || [])
     .filter((m) => m && m.category === "불변기간" && m.checked)
     .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const referenceMemos = (c.memos || [])
+    .filter((m) => m && m.category !== "불변기간")
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
   const hearings = c.hearings || [];
   const upcomingHearings = [...hearings]
@@ -422,9 +432,9 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
   const retainerDue = Math.max(0, (Number(c.retainer?.amount) || 0) - (Number(c.retainer?.paidAmount) || 0));
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* ── 좌측 주 작업 영역 (8 cols) ── */}
-      <div className="lg:col-span-8 space-y-5 min-w-0">
+    <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-4 lg:gap-5 items-start">
+      {/* ── 좌측 주 작업 영역 (PC 8 cols, 모바일에서는 기본정보 카드 다음 순서) ── */}
+      <div className="order-2 lg:order-none lg:col-start-1 lg:col-span-8 lg:row-start-1 lg:row-span-2 space-y-5 min-w-0">
         {c.status === "종결" && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
             <div className="flex items-center gap-2 flex-wrap">
@@ -438,8 +448,8 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
 
         {/* 1. 불변기간 카드 */}
         <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-bold text-slate-900">기한 (불변기간)</h3>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-base font-bold text-slate-900 whitespace-nowrap">기한 (불변기간)</h3>
             <span className="text-[11px] text-slate-400">자동 계산 결과는 변호사 확인 체크로 확정</span>
           </div>
 
@@ -1014,7 +1024,8 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
                     ) : (
                       t.detail && (
                         <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap break-words leading-relaxed bg-slate-50 rounded-md px-2.5 py-1.5">
-                          {formatMemoSentences(t.detail)}
+                          <div>{formatMemoSentences(t.detail)}</div>
+                          <PhoneChips text={t.detail} compact className="mt-1.5" />
                         </div>
                       )
                     )}
@@ -1024,26 +1035,130 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
             </div>
           )}
         </section>
+
+        {/* 4. 참고 메모 카드 (일반메모, 의뢰인요청, 기일메모, 공식결과메모 등 비불변기간 메모 표시) */}
+        {referenceMemos.length > 0 && (
+          <section className="bg-white rounded-xl border border-slate-200/90 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">참고 메모 ({referenceMemos.length})</h3>
+              {onEditCase && (
+                <button
+                  type="button"
+                  onClick={onEditCase}
+                  className="text-xs text-slate-500 hover:text-slate-900 border border-slate-200 rounded px-2 py-0.5"
+                >
+                  편집
+                </button>
+              )}
+            </div>
+            <div className="divide-y divide-slate-100">
+              {referenceMemos.map((m) => (
+                <div key={m.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 ${
+                          MEMO_CAT_STYLE[m.category] || MEMO_CAT_STYLE["일반메모"]
+                        }`}
+                      >
+                        {m.category || "일반메모"}
+                      </span>
+                      <span className="text-sm font-semibold text-slate-800 break-words">{m.title}</span>
+                    </div>
+                    {m.date && (
+                      <span className="text-[11px] text-slate-400 tabular-nums flex-shrink-0">
+                        {fmtDate(m.date)}
+                      </span>
+                    )}
+                  </div>
+                  {m.content && (
+                    <div className="text-xs text-slate-600 whitespace-pre-wrap break-words leading-relaxed bg-slate-50 rounded-md px-2.5 py-1.5">
+                      <div>{formatMemoSentences(m.content)}</div>
+                      <PhoneChips text={`${m.title || ""} ${m.content || ""}`} compact className="mt-1.5" />
+                    </div>
+                  )}
+                  {!m.content && <PhoneChips text={m.title || ""} compact className="mt-1" />}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
-      {/* ── 우측 고정 요약 패널 (4 cols) ── */}
-      <div className="lg:col-span-4 space-y-4 lg:sticky lg:top-4">
-        {/* 기본 정보 카드 */}
-        <section className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-sm font-bold text-slate-900">기본 정보</h3>
+      {/* ── 기본 정보 카드 (모바일 맨 위 order-1, PC 우측 상단 4 cols) ── */}
+      <section className="order-1 lg:order-none lg:col-start-9 lg:col-span-4 lg:row-start-1 bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <h3 className="text-sm font-bold text-slate-900">기본 정보와 연락처</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMobileQuickEditOpen((v) => !v)}
+              className="lg:hidden text-xs text-slate-600 hover:text-slate-900 border border-slate-200 rounded px-2 py-0.5 bg-white"
+            >
+              {mobileQuickEditOpen ? "편집 닫기" : "빠른 편집"}
+            </button>
             {onEditCase && (
               <button
                 type="button"
                 onClick={onEditCase}
                 className="text-xs text-slate-500 hover:text-slate-900 border border-slate-200 rounded px-2 py-0.5"
               >
-                수정
+                전체 수정
               </button>
             )}
           </div>
+        </div>
 
-          <div className="mb-3">
+        {/* 핵심 기본 정보 및 연락처 (항상 전체 표시, 전화번호 자동 감지 시 원터치 통화) */}
+        <div>
+          <DetailRow label="관할 기관" value={c.court} />
+          <DetailRow label="재판부/수사관" value={c.division} detectPhones emphasize />
+          <DetailRow label="사건지위" value={c.partyRole} />
+          <DetailRow
+            label="접수일자"
+            value={c.filingDate ? fmtDate(c.filingDate) : ""}
+            sub={c.receiptNumber ? `접수번호 ${c.receiptNumber}` : ""}
+          />
+          {c.claimValue ? <DetailRow label="소가" value={fmtMoney(c.claimValue)} /> : null}
+          <DetailRow
+            label="의뢰인"
+            value={c.client}
+            sub={[c.clientContact, c.clientEmail].filter(Boolean).join(" / ")}
+            phoneSource={c.clientContact}
+            detectPhones
+          />
+          <DetailRow
+            label="상대방"
+            value={c.opponent}
+            sub={c.opponentCounsel ? `대리인 ${c.opponentCounsel}` : ""}
+            phoneSource={c.opponentCounsel}
+            detectPhones
+          />
+          {(c.manager || c.managerOrg || c.managerContact) && (
+            <DetailRow
+              label="담당자"
+              value={c.manager}
+              sub={[c.managerOrg, c.managerContact].filter(Boolean).join(" / ")}
+              phoneSource={[c.manager, c.managerOrg, c.managerContact].filter(Boolean).join(" ")}
+              detectPhones
+            />
+          )}
+        </div>
+
+        {/* 모바일에서 편집 창이 접혀 있을 때도 쟁점 메모가 있으면 바로 표시 */}
+        {!mobileQuickEditOpen && c.issueMemo && (
+          <div className="lg:hidden mt-3 pt-2.5 border-t border-slate-100">
+            <div className="text-[11px] text-slate-400 mb-1">쟁점 메모</div>
+            <div className="text-xs text-slate-700 whitespace-pre-wrap break-words leading-relaxed bg-slate-50 rounded-md px-2.5 py-2">
+              <div>{formatMemoSentences(c.issueMemo)}</div>
+              <PhoneChips text={c.issueMemo} compact className="mt-1.5" />
+            </div>
+          </div>
+        )}
+
+        {/* 진행 단계, 협업, 재판부/수사관, 쟁점 메모 빠른 편집 (PC 상시 표시, 모바일 토글) */}
+        <div className={`${mobileQuickEditOpen ? "block" : "hidden"} lg:block mt-3 pt-3 border-t border-slate-100 space-y-3`}>
+          <div>
             <div className="text-[11px] text-slate-400 mb-1">진행 단계</div>
             <div className="grid grid-cols-4 gap-1">
               {STAGES.map((st) => {
@@ -1066,7 +1181,7 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
             </div>
           </div>
 
-          <div className="mb-3">
+          <div>
             <div className="text-[11px] text-slate-400 mb-1">협업</div>
             <div className="flex items-center gap-1.5">
               {COLLABORATION_PRESETS.map((preset) => {
@@ -1100,35 +1215,12 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
             </div>
           </div>
 
-          <div>
-            <DetailRow label="관할 기관" value={c.court} />
-            <DetailRow label="사건지위" value={c.partyRole} />
-            <DetailRow label="접수일자" value={c.filingDate ? fmtDate(c.filingDate) : ""} sub={c.receiptNumber ? `접수번호 ${c.receiptNumber}` : ""} />
-            <DetailRow label="소가" value={c.claimValue ? fmtMoney(c.claimValue) : ""} />
-            <DetailRow
-              label="의뢰인"
-              value={c.client}
-              sub={[c.clientContact, c.clientEmail].filter(Boolean).join(" / ")}
-            />
-            <DetailRow
-              label="상대방"
-              value={c.opponent}
-              sub={c.opponentCounsel ? `대리인: ${c.opponentCounsel}` : ""}
-            />
-            <DetailRow
-              label="담당자"
-              value={c.manager}
-              sub={[c.managerOrg, c.managerContact].filter(Boolean).join(" / ")}
-            />
-          </div>
-
-          {/* 재판부와 쟁점 메모 빠른 편집 */}
-          <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
+          <div className="space-y-2">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">재판부 / 담당 수사관</label>
+              <label className="block text-[11px] text-slate-400 mb-1">재판부 / 담당 수사관 (전화번호 함께 기재 가능)</label>
               <input
                 className="input-sm"
-                placeholder="예: 제12민사부 / 수사관 홍길동 경위"
+                placeholder="예: 제12민사부 / 수사관 홍길동 경위 02-1234-5678"
                 value={divisionDraft}
                 onChange={(e) => setDivisionDraft(e.target.value)}
               />
@@ -1156,36 +1248,36 @@ export default function OverviewTab({ c, onUpdate, onOpenCourtSync, onOpenClient
               </button>
             </div>
           </div>
-        </section>
+        </div>
+      </section>
 
-        {/* 선임약정과 정산 요약 카드 */}
-        <section className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <h3 className="text-sm font-bold text-slate-900 mb-2">선임약정과 정산</h3>
-          <DetailRow label="착수금" value={fmtMoney(c.retainer?.amount)} />
-          <DetailRow label="입금액" value={fmtMoney(c.retainer?.paidAmount)} sub={c.retainer?.paidDate ? `입금일 ${fmtDate(c.retainer.paidDate)}` : ""} />
-          <div className="flex items-center justify-between py-1.5 text-xs border-b border-slate-100">
-            <span className="text-slate-400">미수금</span>
-            <span className={`font-bold ${retainerDue > 0 ? "text-rose-600" : "text-emerald-600"}`}>
-              {retainerDue > 0 ? fmtMoney(retainerDue) : "완납"}
-            </span>
-          </div>
-          <DetailRow label="수임일" value={fmtDate(c.retainer?.date)} sub={c.retainer?.dueDate ? `약속일 ${fmtDate(c.retainer.dueDate)}` : ""} />
-          <DetailRow
-            label="증빙 발행"
-            value={
-              c.retainer?.receiptType && c.retainer.receiptType !== "미지정"
-                ? `${c.retainer.receiptType} (${c.retainer.receiptIssued ? "발행 완료" : "미발행"})`
-                : "미지정"
-            }
-            sub={c.retainer?.receiptApprovalNo ? `승인번호 ${c.retainer.receiptApprovalNo}` : ""}
-          />
-          <DetailRow
-            label="성공보수"
-            value={c.retainer?.successFee || "—"}
-            sub={c.retainer?.successFeeCollected > 0 ? `수금 ${fmtMoney(c.retainer.successFeeCollected)}` : ""}
-          />
-        </section>
-      </div>
+      {/* ── 선임약정과 정산 요약 카드 (모바일 맨 아래 order-3, PC 우측 하단 4 cols) ── */}
+      <section className="order-3 lg:order-none lg:col-start-9 lg:col-span-4 lg:row-start-2 bg-white rounded-xl border border-slate-200/90 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <h3 className="text-sm font-bold text-slate-900 mb-2">선임약정과 정산</h3>
+        <DetailRow label="착수금" value={fmtMoney(c.retainer?.amount)} />
+        <DetailRow label="입금액" value={fmtMoney(c.retainer?.paidAmount)} sub={c.retainer?.paidDate ? `입금일 ${fmtDate(c.retainer.paidDate)}` : ""} />
+        <div className="flex items-center justify-between py-1.5 text-xs border-b border-slate-100">
+          <span className="text-slate-400">미수금</span>
+          <span className={`font-bold ${retainerDue > 0 ? "text-rose-600" : "text-emerald-600"}`}>
+            {retainerDue > 0 ? fmtMoney(retainerDue) : "완납"}
+          </span>
+        </div>
+        <DetailRow label="수임일" value={fmtDate(c.retainer?.date)} sub={c.retainer?.dueDate ? `약속일 ${fmtDate(c.retainer.dueDate)}` : ""} />
+        <DetailRow
+          label="증빙 발행"
+          value={
+            c.retainer?.receiptType && c.retainer.receiptType !== "미지정"
+              ? `${c.retainer.receiptType} (${c.retainer.receiptIssued ? "발행 완료" : "미발행"})`
+              : "미지정"
+          }
+          sub={c.retainer?.receiptApprovalNo ? `승인번호 ${c.retainer.receiptApprovalNo}` : ""}
+        />
+        <DetailRow
+          label="성공보수"
+          value={c.retainer?.successFee || "—"}
+          sub={c.retainer?.successFeeCollected > 0 ? `수금 ${fmtMoney(c.retainer.successFeeCollected)}` : ""}
+        />
+      </section>
     </div>
   );
 }

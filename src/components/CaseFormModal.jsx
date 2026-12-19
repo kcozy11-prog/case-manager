@@ -139,7 +139,7 @@ export default function CaseFormModal({ initial, onSave, onClose }) {
                 />
                 <input
                   className="input"
-                  placeholder="재판부 / 담당 수사관 또는 검사"
+                  placeholder="재판부 / 담당 수사관 또는 검사 (연락처 함께 기재 가능)"
                   value={form.division || ""}
                   onChange={(e) => set("division", e.target.value)}
                 />

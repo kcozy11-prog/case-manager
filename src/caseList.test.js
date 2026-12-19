@@ -74,3 +74,23 @@ test('협업(collaboration) 필드로 검색하고 협업만 필터로 거를 �
   assert.equal(matchesCaseSearch(list[0], '청평 협업'), true);
   assert.equal(matchesCaseSearch(list[1], '청평'), false);
 });
+
+test('담당 수사관, 담당자, 연락처, 쟁점 메모로도 사건을 검색할 수 있다', () => {
+  const c = {
+    id: 'p1',
+    title: '사기 고소',
+    status: '진행중',
+    type: '형사(고소)',
+    division: '경제2팀 박지훈 경위 02-3480-1234',
+    clientContact: '010-2345-6789',
+    manager: '김실장',
+    managerContact: '010-9999-8888',
+    issueMemo: '계좌이체 내역 대조 필요',
+  };
+  assert.equal(matchesCaseSearch(c, '박지훈'), true);
+  assert.equal(matchesCaseSearch(c, '3480-1234'), true);
+  assert.equal(matchesCaseSearch(c, '김실장'), true);
+  assert.equal(matchesCaseSearch(c, '9999-8888'), true);
+  assert.equal(matchesCaseSearch(c, '2345-6789'), true);
+  assert.equal(matchesCaseSearch(c, '계좌이체'), true);
+});

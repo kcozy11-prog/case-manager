@@ -97,7 +97,7 @@ export function buildDemoCases(todayDateStr) {
       status: "진행중",
       starred: true,
       court: "서울서초경찰서 수사2과",
-      division: "수사관 박지훈 경위",
+      division: "수사관 박지훈 경위 02-3480-1234",
       partyRole: "고소대리인",
       caseNumber: "2026-004512",
       receiptNumber: "2026-007781",

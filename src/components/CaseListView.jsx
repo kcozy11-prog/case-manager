@@ -4,6 +4,7 @@ import { isDeadlineUnconfirmed, formatDotDateWithDay } from "../deadlineRules";
 import { buildCasesTableCsv } from "../calendarExport";
 import { isNonHearingEventType } from "../officialSchedules";
 import { TypeBadge } from "./Badges";
+import PhoneChips from "./PhoneChips";
 
 function downloadTextFile(content, filename, mime = "text/csv;charset=utf-8") {
   const blob = new Blob([content], { type: mime });
@@ -190,7 +191,7 @@ export default function CaseListView({
 
         <input
           className="input bg-white flex-1 min-w-[200px] max-w-sm"
-          placeholder="사건번호, 사건명, 의뢰인, 재판부, 협업 검색"
+          placeholder="사건번호, 사건명, 의뢰인, 담당 수사관, 전화번호 검색"
           value={search}
           onChange={(e) => onChangeSearch(e.target.value)}
         />
@@ -282,10 +283,18 @@ export default function CaseListView({
 
                 <div className="text-xs text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
                   {c.court && c.court !== "—" && <span>{c.court}</span>}
-                  {c.division && <span>{c.division}</span>}
+                  {c.division && <span className="text-slate-700 font-medium">{c.division}</span>}
                   {c.client && <span>의뢰인 {c.client}</span>}
                   {c.opponent && c.opponent !== "—" && <span>상대방 {c.opponent}</span>}
+                  {c.manager && <span>담당 {c.manager}</span>}
                 </div>
+
+                {(c.division || c.managerContact) && (
+                  <PhoneChips
+                    text={[c.division, c.managerContact].filter(Boolean).join(" ")}
+                    compact
+                  />
+                )}
 
                 {(nextHearing || nextDeadline) && (
                   <div className="pt-2 border-t border-slate-100 space-y-1 text-xs">

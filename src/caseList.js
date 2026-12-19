@@ -74,7 +74,22 @@ function sortCaseGroup(arr, sort = "default", today = "") {
 export function matchesCaseSearch(c, query = "") {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return true;
-  return [c?.title, c?.client, c?.opponent, c?.caseNumber, c?.court, c?.division, c?.opponentCounsel, c?.receiptNumber, c?.collaboration]
+  return [
+    c?.title,
+    c?.client,
+    c?.clientContact,
+    c?.opponent,
+    c?.opponentCounsel,
+    c?.caseNumber,
+    c?.court,
+    c?.division,
+    c?.manager,
+    c?.managerOrg,
+    c?.managerContact,
+    c?.receiptNumber,
+    c?.collaboration,
+    c?.issueMemo,
+  ]
     .some((v) => typeof v === "string" && v.toLowerCase().includes(q));
 }
 
